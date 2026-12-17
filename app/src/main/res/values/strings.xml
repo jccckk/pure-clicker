@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">纯净连点器</string>
+    <string name="accessibility_service_description">仅用于执行用户配置的屏幕模拟点击与滑动手势；已关闭窗口内容读取，不监听也不采集任何屏幕隐私信息。</string>
+</resources>

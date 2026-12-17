@@ -1,0 +1,12 @@
+[versions]
+androidGradlePlugin = "9.0.1"
+junit = "4.13.2"
+shizuku = "13.1.5"
+
+[libraries]
+junit = { module = "junit:junit", version.ref = "junit" }
+shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
+shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }

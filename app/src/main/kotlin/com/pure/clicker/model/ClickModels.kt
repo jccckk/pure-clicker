@@ -1,0 +1,223 @@
+package com.pure.clicker.model
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+enum class ActionType(val label: String, val shortTag: String, val colorHex: Int) {
+    SINGLE_CLICK("单击", "单", 0xFF3B82F6.toInt()),
+    DOUBLE_CLICK("双击", "双", 0xFF06B6D4.toInt()),
+    LONG_PRESS("长按", "长", 0xFFA855F7.toInt()),
+    AREA_CLICK("区域点击", "区", 0xFFF97316.toInt()),
+    MULTI_TOUCH("同时多点", "多", 0xFF22C55E.toInt()),
+    SWIPE("滑动", "滑", 0xFF14B8A6.toInt()),
+    GLOBAL_BACK("返回", "返", 0xFF64748B.toInt()),
+    GLOBAL_HOME("主页", "主", 0xFF475569.toInt());
+
+    val needsMarker: Boolean
+        get() = this != GLOBAL_BACK && this != GLOBAL_HOME
+
+    companion object {
+        fun fromName(name: String): ActionType =
+            entries.firstOrNull { it.name == name } ?: SINGLE_CLICK
+    }
+}
+
+data class Point2D(
+    var x: Float,
+    var y: Float
+) {
+    fun copyPoint(): Point2D = Point2D(x, y)
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("x", x.toDouble())
+        put("y", y.toDouble())
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): Point2D = Point2D(
+            x = obj.optDouble("x", 300.0).toFloat(),
+            y = obj.optDouble("y", 600.0).toFloat()
+        )
+    }
+}
+
+data class ClickAction(
+    val id: String = UUID.randomUUID().toString(),
+    var type: ActionType = ActionType.SINGLE_CLICK,
+    var x: Float = 540f,
+    var y: Float = 960f,
+    var endX: Float = 540f,
+    var endY: Float = 560f,
+    var areaWidth: Float = 220f,
+    var areaHeight: Float = 220f,
+    var multiPoints: MutableList<Point2D> = mutableListOf(),
+    var pressDurationMs: Long = 50L,
+    var intervalMs: Long = 100L,
+    var repeatCount: Int = 1,
+    var delayBeforeMs: Long = 0L,
+    var randomOffsetPx: Int = -1,
+    var randomDelayMs: Int = -1
+) {
+    fun deepCopy(newId: Boolean = false): ClickAction = copy(
+        id = if (newId) UUID.randomUUID().toString() else id,
+        multiPoints = multiPoints.map { it.copyPoint() }.toMutableList()
+    )
+
+    fun summary(): String = when (type) {
+        ActionType.SINGLE_CLICK -> "(${x.toInt()},${y.toInt()}) · ${repeatCount}次 · 间隔${intervalMs}ms"
+        ActionType.DOUBLE_CLICK -> "(${x.toInt()},${y.toInt()}) · 双击${repeatCount}次 · 间隔${intervalMs}ms"
+        ActionType.LONG_PRESS -> "(${x.toInt()},${y.toInt()}) · 按住${pressDurationMs}ms · ${repeatCount}次"
+        ActionType.AREA_CLICK -> "中心(${x.toInt()},${y.toInt()}) ${areaWidth.toInt()}×${areaHeight.toInt()} · ${repeatCount}次"
+        ActionType.MULTI_TOUCH -> "${multiPoints.size}指并发 · ${repeatCount}次 · 间隔${intervalMs}ms"
+        ActionType.SWIPE -> "(${x.toInt()},${y.toInt()})→(${endX.toInt()},${endY.toInt()}) · ${pressDurationMs}ms"
+        ActionType.GLOBAL_BACK -> "系统返回 · 延迟${delayBeforeMs}ms"
+        ActionType.GLOBAL_HOME -> "返回桌面 · 延迟${delayBeforeMs}ms"
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("type", type.name)
+        put("x", x.toDouble())
+        put("y", y.toDouble())
+        put("endX", endX.toDouble())
+        put("endY", endY.toDouble())
+        put("areaWidth", areaWidth.toDouble())
+        put("areaHeight", areaHeight.toDouble())
+        put("multiPoints", JSONArray().apply { multiPoints.forEach { put(it.toJson()) } })
+        put("pressDurationMs", pressDurationMs)
+        put("intervalMs", intervalMs)
+        put("repeatCount", repeatCount)
+        put("delayBeforeMs", delayBeforeMs)
+        put("randomOffsetPx", randomOffsetPx)
+        put("randomDelayMs", randomDelayMs)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): ClickAction {
+            val pts = mutableListOf<Point2D>()
+            val arr = obj.optJSONArray("multiPoints")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { pts.add(Point2D.fromJson(it)) }
+                }
+            }
+            return ClickAction(
+                id = obj.optString("id", UUID.randomUUID().toString()),
+                type = ActionType.fromName(obj.optString("type", ActionType.SINGLE_CLICK.name)),
+                x = obj.optDouble("x", 540.0).toFloat(),
+                y = obj.optDouble("y", 960.0).toFloat(),
+                endX = obj.optDouble("endX", 540.0).toFloat(),
+                endY = obj.optDouble("endY", 560.0).toFloat(),
+                areaWidth = obj.optDouble("areaWidth", 220.0).toFloat(),
+                areaHeight = obj.optDouble("areaHeight", 220.0).toFloat(),
+                multiPoints = pts,
+                pressDurationMs = obj.optLong("pressDurationMs", 50L),
+                intervalMs = obj.optLong("intervalMs", 100L),
+                repeatCount = obj.optInt("repeatCount", 1).coerceAtLeast(1),
+                delayBeforeMs = obj.optLong("delayBeforeMs", 0L).coerceAtLeast(0L),
+                randomOffsetPx = obj.optInt("randomOffsetPx", -1),
+                randomDelayMs = obj.optInt("randomDelayMs", -1)
+            )
+        }
+    }
+}
+
+data class ClickTask(
+    val id: String = UUID.randomUUID().toString(),
+    var name: String = "新连点任务",
+    var loopCount: Int = 0, // 0 = 无限循环
+    var actions: MutableList<ClickAction> = mutableListOf(),
+    var isRecorded: Boolean = false,
+    var scheduledAtMillis: Long = 0L,
+    var updatedAtMillis: Long = System.currentTimeMillis()
+) {
+    fun deepCopy(newId: Boolean = false, newName: String? = null): ClickTask = copy(
+        id = if (newId) UUID.randomUUID().toString() else id,
+        name = newName ?: name,
+        actions = actions.map { it.deepCopy(newId = newId) }.toMutableList(),
+        scheduledAtMillis = if (newId) 0L else scheduledAtMillis,
+        updatedAtMillis = System.currentTimeMillis()
+    )
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("loopCount", loopCount)
+        put("isRecorded", isRecorded)
+        put("scheduledAtMillis", scheduledAtMillis)
+        put("updatedAtMillis", updatedAtMillis)
+        put("actions", JSONArray().apply { actions.forEach { put(it.toJson()) } })
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): ClickTask {
+            val acts = mutableListOf<ClickAction>()
+            val arr = obj.optJSONArray("actions")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { acts.add(ClickAction.fromJson(it)) }
+                }
+            }
+            return ClickTask(
+                id = obj.optString("id", UUID.randomUUID().toString()),
+                name = obj.optString("name", "未命名任务"),
+                loopCount = obj.optInt("loopCount", 0).coerceAtLeast(0),
+                actions = acts,
+                isRecorded = obj.optBoolean("isRecorded", false),
+                scheduledAtMillis = obj.optLong("scheduledAtMillis", 0L),
+                updatedAtMillis = obj.optLong("updatedAtMillis", System.currentTimeMillis())
+            )
+        }
+    }
+}
+
+data class GlobalSettings(
+    var defaultClickIntervalMs: Long = 100L,
+    var defaultPressDurationMs: Long = 50L,
+    var defaultLongPressMs: Long = 800L,
+    var defaultSwipeDurationMs: Long = 300L,
+    var defaultLoopCount: Int = 0,
+    var randomOffsetPx: Int = 5,
+    var randomDelayMs: Int = 5,
+    var enableRandomDelay: Boolean = true,
+    var showTouchIndicator: Boolean = true,
+    var autoCollapseOnRun: Boolean = true,
+    var markerSizeDp: Int = 44,
+    var countdownBeforeRun: Boolean = false,
+    var useShizukuElevation: Boolean = false
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("defaultClickIntervalMs", defaultClickIntervalMs)
+        put("defaultPressDurationMs", defaultPressDurationMs)
+        put("defaultLongPressMs", defaultLongPressMs)
+        put("defaultSwipeDurationMs", defaultSwipeDurationMs)
+        put("defaultLoopCount", defaultLoopCount)
+        put("randomOffsetPx", randomOffsetPx)
+        put("randomDelayMs", randomDelayMs)
+        put("enableRandomDelay", enableRandomDelay)
+        put("showTouchIndicator", showTouchIndicator)
+        put("autoCollapseOnRun", autoCollapseOnRun)
+        put("markerSizeDp", markerSizeDp)
+        put("countdownBeforeRun", countdownBeforeRun)
+        put("useShizukuElevation", useShizukuElevation)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): GlobalSettings = GlobalSettings(
+            defaultClickIntervalMs = obj.optLong("defaultClickIntervalMs", 100L).coerceAtLeast(10L),
+            defaultPressDurationMs = obj.optLong("defaultPressDurationMs", 50L).coerceIn(10L, 60000L),
+            defaultLongPressMs = obj.optLong("defaultLongPressMs", 800L).coerceIn(200L, 60000L),
+            defaultSwipeDurationMs = obj.optLong("defaultSwipeDurationMs", 300L).coerceIn(50L, 10000L),
+            defaultLoopCount = obj.optInt("defaultLoopCount", 0).coerceAtLeast(0),
+            randomOffsetPx = obj.optInt("randomOffsetPx", 5).coerceIn(0, 100),
+            randomDelayMs = obj.optInt("randomDelayMs", 5).coerceIn(0, 1000),
+            enableRandomDelay = obj.optBoolean("enableRandomDelay", true),
+            showTouchIndicator = obj.optBoolean("showTouchIndicator", true),
+            autoCollapseOnRun = obj.optBoolean("autoCollapseOnRun", true),
+            markerSizeDp = obj.optInt("markerSizeDp", 44).coerceIn(32, 64),
+            countdownBeforeRun = obj.optBoolean("countdownBeforeRun", false),
+            useShizukuElevation = obj.optBoolean("useShizukuElevation", false)
+        )
+    }
+}

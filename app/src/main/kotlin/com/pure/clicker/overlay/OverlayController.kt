@@ -1,0 +1,1640 @@
+package com.pure.clicker.overlay
+
+import android.animation.LayoutTransition
+import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import android.view.ContextThemeWrapper
+import android.view.Display
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import android.widget.LinearLayout
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import com.pure.clicker.data.TaskStore
+import com.pure.clicker.model.ActionType
+import com.pure.clicker.model.ClickAction
+import com.pure.clicker.model.ClickTask
+import com.pure.clicker.model.GlobalSettings
+import com.pure.clicker.model.Point2D
+import com.pure.clicker.shizuku.ShizukuManager
+import com.pure.clicker.ui.UiKit
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+class OverlayController(
+    private val service: AccessibilityService,
+    private val onStartRequest: (ClickTask) -> Unit,
+    private val onStopRequest: () -> Unit,
+    private val onTaskChanged: (ClickTask) -> Unit,
+    private val onOverlayStateChanged: () -> Unit = {}
+) {
+    private var cachedWindowContext: Context? = null
+    private var cachedWm: WindowManager? = null
+    private var activeOverlayType: Int = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+
+    val isShowing: Boolean
+        get() = controlBarView != null
+
+    private fun uiContext(): Context {
+        cachedWindowContext?.let { return it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val dm = service.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                val display = dm.getDisplay(Display.DEFAULT_DISPLAY)
+                val ctx = if (display != null) {
+                    service.createWindowContext(display, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, null)
+                } else {
+                    service.createWindowContext(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, null)
+                }
+                cachedWindowContext = ctx
+                cachedWm = ctx.getSystemService(WindowManager::class.java)
+                activeOverlayType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                Log.i(TAG, "Created Accessibility WindowContext for Android 11+ overlay")
+                return ctx
+            } catch (e: Exception) {
+                Log.w(TAG, "createWindowContext(TYPE_ACCESSIBILITY_OVERLAY) failed: ${e.message}")
+            }
+        }
+        return service
+    }
+
+    private fun wm(): WindowManager {
+        cachedWm?.let { return it }
+        val ctx = uiContext()
+        val mgr = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        cachedWm = mgr
+        return mgr
+    }
+
+    private fun resetWindowContext() {
+        cachedWindowContext = null
+        cachedWm = null
+    }
+
+    private var currentTask: ClickTask? = null
+    private var running = false
+    private var markersVisible = true
+    private var panelCollapsed = false
+
+    private var controlBarView: View? = null
+    private var controlBarParams: WindowManager.LayoutParams? = null
+    private var playStopBtn: SidebarIconButton? = null
+    private var hideBtn: SidebarIconButton? = null
+    private var foldBtn: SidebarIconButton? = null
+    private var middleToolsContainer: LinearLayout? = null
+
+    private data class AttachedMarker(val view: View, val params: WindowManager.LayoutParams)
+    private val markers = mutableListOf<AttachedMarker>()
+
+    private var swipeLinesView: SwipeLinesOverlayView? = null
+    private var touchIndicatorView: TouchIndicatorOverlayView? = null
+
+    private var recorderCanvas: View? = null
+    private var recorderBar: View? = null
+    private var recorderBarParams: WindowManager.LayoutParams? = null
+    private var recorderWm: WindowManager? = null
+    private var savedTaskBeforeRecord: ClickTask? = null
+    @Volatile
+    private var shizukuRecordingActive = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val recorderExecutor = Executors.newSingleThreadExecutor()
+    private var recorderPollRunnable: Runnable? = null
+
+    private fun overlayType(): Int = activeOverlayType
+
+    private fun dialogOverlayType(): Int = overlayType()
+
+    private fun baseScreenParams(
+        width: Int,
+        height: Int,
+        touchable: Boolean,
+        fullscreen: Boolean = true
+    ): WindowManager.LayoutParams {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        return WindowManager.LayoutParams(
+            width,
+            height,
+            overlayType(),
+            flags,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (fullscreen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+    }
+
+    fun showTask(task: ClickTask): Boolean {
+        dismissRecorder()
+        val sameTask = currentTask?.id == task.id
+        currentTask = task
+        if (controlBarView == null) {
+            if (!attachControlBar()) {
+                currentTask = null
+                onOverlayStateChanged()
+                return false
+            }
+        }
+        ensureTouchIndicator()
+        ensureSwipeLinesOverlay()
+        if (!sameTask || markers.isEmpty()) {
+            rebuildMarkers()
+        } else {
+            refreshSwipeLines()
+        }
+        updateControlBarUi()
+        return true
+    }
+
+    fun updateRunningState(isRunning: Boolean, currentLoop: Int, totalDispatched: Long) {
+        running = isRunning
+        if (!isRunning) {
+            setMarkersRunningMode(false, false)
+        }
+        playStopBtn?.updateVisual(
+            icon = if (isRunning) SidebarIconType.STOP else SidebarIconType.PLAY,
+            text = if (isRunning) "${totalDispatched}次" else "启动",
+            bgColor = if (isRunning) UiKit.ACCENT_RED else UiKit.ACCENT_GREEN,
+            iColor = Color.WHITE,
+            tColor = Color.WHITE
+        )
+        updateControlBarUi()
+    }
+
+    fun setMarkersRunningMode(isRunning: Boolean, autoCollapse: Boolean) {
+        running = isRunning
+        val touchable = !isRunning
+        val alphaVal = if (isRunning) 0.35f else 1.0f
+        for (m in markers) {
+            m.params.flags = if (touchable) {
+                (m.params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv())
+            } else {
+                (m.params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+            }
+            m.params.alpha = alphaVal
+            m.view.alpha = alphaVal
+            safeUpdate(m.view, m.params)
+        }
+        // Hide swipe guide overlay while running so zero extra fullscreen layers sit above target apps
+        swipeLinesView?.visibility = if (!isRunning && markersVisible && hasSwipeAction()) View.VISIBLE else View.GONE
+        touchIndicatorView?.visibility = if (isRunning && TaskStore.loadSettings(service).showTouchIndicator) View.VISIBLE else View.GONE
+        if (isRunning && autoCollapse) {
+            setPanelCollapsed(true)
+        } else if (!isRunning && panelCollapsed) {
+            setPanelCollapsed(false)
+        }
+        updateControlBarUi()
+    }
+
+    fun flashTouchIndicator(points: List<Point2D>, endPoint: Point2D?) {
+        touchIndicatorView?.addFlash(points, endPoint)
+    }
+
+    fun dismissAll() {
+        dismissRecorder()
+        removeMarkers()
+        controlBarView?.let { safeRemove(it) }
+        controlBarView = null
+        controlBarParams = null
+        playStopBtn = null
+        hideBtn = null
+        foldBtn = null
+        middleToolsContainer = null
+        panelCollapsed = false
+        swipeLinesView?.let { safeRemove(it) }
+        swipeLinesView = null
+        touchIndicatorView?.let { safeRemove(it) }
+        touchIndicatorView = null
+        currentTask = null
+        running = false
+        resetWindowContext()
+        onOverlayStateChanged()
+    }
+
+    fun shutdown() {
+        dismissAll()
+        recorderExecutor.shutdownNow()
+    }
+
+    private fun ensureTouchIndicator() {
+        if (touchIndicatorView != null) return
+        val v = TouchIndicatorOverlayView(service).apply { visibility = View.GONE }
+        val lp = baseScreenParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            touchable = false
+        ).apply { alpha = 0.55f }
+        safeAdd(v, lp)
+        touchIndicatorView = v
+    }
+
+    private fun ensureSwipeLinesOverlay() {
+        if (swipeLinesView != null) return
+        val v = SwipeLinesOverlayView(service).apply { visibility = View.GONE }
+        val lp = baseScreenParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            touchable = false
+        ).apply { alpha = 0.55f }
+        safeAdd(v, lp)
+        swipeLinesView = v
+    }
+
+    private fun hasSwipeAction(): Boolean =
+        currentTask?.actions?.any { it.type == ActionType.SWIPE } == true
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachControlBar(): Boolean {
+        val ctx = uiContext()
+        val (_, sh) = TaskStore.screenSize(service)
+        val compactLandscape = sh < UiKit.dp(service, 460)
+        val rail = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = UiKit.roundedBg(
+                0xE80F172A.toInt(),
+                UiKit.dpF(service, if (compactLandscape) 14f else 16f),
+                UiKit.dp(service, 1),
+                0xFF475569.toInt()
+            )
+            val p = UiKit.dp(service, if (compactLandscape) 4 else 5)
+            setPadding(p, p, p, p)
+            layoutTransition = LayoutTransition().apply {
+                setDuration(200L)
+            }
+        }
+
+        val btnW = UiKit.dp(service, if (compactLandscape) 42 else 46)
+        val btnH = UiKit.dp(service, if (compactLandscape) 37 else 44)
+        val topBtnH = UiKit.dp(service, if (compactLandscape) 39 else 46)
+
+        val estRailH = UiKit.dp(service, if (compactLandscape) 316 else 386)
+        val lp = baseScreenParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            touchable = true,
+            fullscreen = false
+        ).apply {
+            x = UiKit.dp(service, 8)
+            y = ((sh - estRailH) / 2).coerceIn(UiKit.dp(service, 12), (sh - UiKit.dp(service, 100)).coerceAtLeast(12))
+        }
+
+        fun makeItem(
+            icon: SidebarIconType,
+            label: String,
+            bg: Int = Color.TRANSPARENT,
+            heightPx: Int = btnH,
+            topMarginDp: Int = if (compactLandscape) 1 else 2,
+            onClick: () -> Unit
+        ): SidebarIconButton = SidebarIconButton(
+            context = service,
+            iconType = icon,
+            label = label,
+            tileBgColor = bg
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(btnW, heightPx).apply {
+                if (topMarginDp > 0) topMargin = UiKit.dp(service, topMarginDp)
+            }
+            makeDraggable(this, rail, lp, onClick = onClick)
+        }
+
+        // 1. 启动 / 停止 (Top highlighted green/red pill)
+        val playBtn = makeItem(
+            icon = SidebarIconType.PLAY,
+            label = "启动",
+            bg = UiKit.ACCENT_GREEN,
+            heightPx = topBtnH,
+            topMarginDp = 0
+        ) {
+            val task = currentTask ?: return@makeItem
+            if (running) {
+                onStopRequest()
+            } else {
+                if (task.actions.isEmpty()) {
+                    Toast.makeText(service, "请先点「添加」创建动作点", Toast.LENGTH_SHORT).show()
+                } else {
+                    onStartRequest(task)
+                }
+            }
+        }
+        playStopBtn = playBtn
+
+        // Middle collapsible container (6 functions matching reference sidebar)
+        val middleBox = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        middleToolsContainer = middleBox
+
+        // 2. 添加
+        val addBtn = makeItem(SidebarIconType.ADD_POINT, "添加") {
+            if (running) {
+                Toast.makeText(service, "请先停止任务再编辑动作", Toast.LENGTH_SHORT).show()
+            } else {
+                showAddActionPicker()
+            }
+        }
+
+        // 3. 删除
+        val delBtn = makeItem(SidebarIconType.DEL_POINT, "删除") {
+            val task = currentTask ?: return@makeItem
+            if (running) {
+                Toast.makeText(service, "请先停止任务", Toast.LENGTH_SHORT).show()
+                return@makeItem
+            }
+            if (task.actions.isNotEmpty()) {
+                task.actions.removeAt(task.actions.lastIndex)
+                onTaskChanged(task)
+                rebuildMarkers()
+                updateControlBarUi()
+                Toast.makeText(service, "已删除最后一个动作（剩余 ${task.actions.size} 步）", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(service, "当前没有可删除的动作", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        // 4. 设置 (Quick task + global settings right inside the overlay)
+        val settingsBtn = makeItem(SidebarIconType.SETTINGS, "设置") {
+            if (running) {
+                Toast.makeText(service, "请先停止任务再修改设置", Toast.LENGTH_SHORT).show()
+            } else {
+                showQuickSettingsDialog()
+            }
+        }
+
+        // 5. 录制 (Direct gesture recorder over current app, then auto-loads recorded task into sidebar)
+        val recordBtn = makeItem(SidebarIconType.RECORD, "录制") {
+            if (running) {
+                Toast.makeText(service, "请先停止任务再开始录制", Toast.LENGTH_SHORT).show()
+                return@makeItem
+            }
+            startRecording { recordedTask ->
+                TaskStore.upsertTask(service, recordedTask)
+                TaskStore.setActiveTaskId(service, recordedTask.id)
+                Toast.makeText(
+                    service,
+                    "已保存录制「${recordedTask.name}」（${recordedTask.actions.size}步）",
+                    Toast.LENGTH_SHORT
+                ).show()
+                showTask(recordedTask.deepCopy())
+            }
+        }
+
+        // 6. 隐藏 / 显示
+        val toggleHideBtn = makeItem(SidebarIconType.HIDE_TARGETS, "隐藏") {
+            markersVisible = !markersVisible
+            applyMarkerVisibility()
+            updateControlBarUi()
+        }
+        hideBtn = toggleHideBtn
+
+        // 7. 保存退
+        val saveExitBtn = makeItem(SidebarIconType.SAVE_EXIT, "保存退") {
+            onStopRequest()
+            currentTask?.let {
+                onTaskChanged(it)
+                TaskStore.setActiveTaskId(service, it.id)
+            }
+            Toast.makeText(service, "已保存任务并退出浮窗", Toast.LENGTH_SHORT).show()
+            dismissAll()
+        }
+
+        middleBox.addView(addBtn)
+        middleBox.addView(delBtn)
+        middleBox.addView(settingsBtn)
+        middleBox.addView(recordBtn)
+        middleBox.addView(toggleHideBtn)
+        middleBox.addView(saveExitBtn)
+
+        // 8. 折叠 / 展开 (Bottom chevron toggle)
+        val toggleFoldBtn = makeItem(SidebarIconType.FOLD_UP, "折叠") {
+            setPanelCollapsed(!panelCollapsed)
+        }
+        foldBtn = toggleFoldBtn
+
+        rail.addView(playBtn)
+        rail.addView(middleBox)
+        rail.addView(toggleFoldBtn)
+        makeDraggable(rail, rail, lp, onClick = null)
+
+        rail.scaleX = 0.86f
+        rail.scaleY = 0.86f
+        rail.alpha = 0f
+        if (!safeAdd(rail, lp)) {
+            Log.e(TAG, "Failed to attach floating control bar")
+            return false
+        }
+        rail.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(1f)
+            .setDuration(260L)
+            .setInterpolator(OvershootInterpolator(1.6f))
+            .start()
+        controlBarView = rail
+        controlBarParams = lp
+        onOverlayStateChanged()
+        return true
+    }
+
+    private fun setPanelCollapsed(collapsed: Boolean) {
+        panelCollapsed = collapsed
+        val box = middleToolsContainer
+        if (box != null) {
+            box.animate().cancel()
+            if (collapsed) {
+                box.animate()
+                    .alpha(0f)
+                    .setDuration(140L)
+                    .withEndAction {
+                        box.visibility = View.GONE
+                        val v = controlBarView
+                        val lp = controlBarParams
+                        if (v != null && lp != null) safeUpdate(v, lp)
+                    }
+                    .start()
+            } else {
+                box.alpha = 0f
+                box.visibility = View.VISIBLE
+                val v = controlBarView
+                val lp = controlBarParams
+                if (v != null && lp != null) safeUpdate(v, lp)
+                box.animate()
+                    .alpha(1f)
+                    .setDuration(180L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }
+        }
+        foldBtn?.updateVisual(
+            icon = if (collapsed) SidebarIconType.UNFOLD_DOWN else SidebarIconType.FOLD_UP,
+            text = if (collapsed) "展开" else "折叠"
+        )
+    }
+
+    private fun updateControlBarUi() {
+        if (!running) {
+            playStopBtn?.updateVisual(
+                icon = SidebarIconType.PLAY,
+                text = "启动",
+                bgColor = UiKit.ACCENT_GREEN,
+                iColor = Color.WHITE,
+                tColor = Color.WHITE
+            )
+        }
+        hideBtn?.updateVisual(
+            icon = if (markersVisible) SidebarIconType.HIDE_TARGETS else SidebarIconType.SHOW_TARGETS,
+            text = if (markersVisible) "隐藏" else "显示"
+        )
+        foldBtn?.updateVisual(
+            icon = if (panelCollapsed) SidebarIconType.UNFOLD_DOWN else SidebarIconType.FOLD_UP,
+            text = if (panelCollapsed) "展开" else "折叠"
+        )
+    }
+
+    private fun showCompactOverlayDialog(
+        title: String,
+        bodyContent: View,
+        positiveLabel: String? = null,
+        onPositive: (() -> Unit)? = null,
+        neutralLabel: String? = null,
+        onNeutral: (() -> Unit)? = null,
+        negativeLabel: String = "取消",
+        landscapeWidthFraction: Float = 0.58f,
+        landscapeMaxWidthDp: Int = 540
+    ): Dialog {
+        val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog)
+        val (sw, sh) = TaskStore.screenSize(service)
+        val isLandscape = sw > sh
+
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            isFocusableInTouchMode = true
+            background = UiKit.roundedBg(
+                0xF20F172A.toInt(),
+                UiKit.dpF(ctx, 16f),
+                UiKit.dp(ctx, 1),
+                UiKit.BORDER
+            )
+            val padH = UiKit.dp(ctx, if (isLandscape) 14 else 16)
+            val padV = UiKit.dp(ctx, if (isLandscape) 10 else 14)
+            setPadding(padH, padV, padH, padV)
+        }
+
+        var dialogRef: Dialog? = null
+
+        val headerRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, UiKit.dp(ctx, if (isLandscape) 6 else 10))
+        }
+        val titleTv = TextView(ctx).apply {
+            text = title
+            textSize = if (isLandscape) 14.5f else 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.TEXT_PRIMARY)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeX = TextView(ctx).apply {
+            text = "✕"
+            textSize = 14f
+            setTextColor(UiKit.TEXT_SECONDARY)
+            gravity = Gravity.CENTER
+            setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 2), UiKit.dp(ctx, 4), UiKit.dp(ctx, 2))
+            UiKit.attachPressBounce(this, pressedScale = 0.88f)
+            setOnClickListener { dialogRef?.dismiss() }
+        }
+        headerRow.addView(titleTv)
+        headerRow.addView(closeX)
+        card.addView(headerRow)
+
+        val maxScrollH = if (isLandscape) {
+            (sh * 0.56f).toInt().coerceAtLeast(UiKit.dp(ctx, 150))
+        } else {
+            (sh * 0.56f).toInt().coerceAtLeast(UiKit.dp(ctx, 240))
+        }
+        val scroll = UiKit.MaxHeightScrollView(ctx, maxScrollH).apply {
+            isVerticalScrollBarEnabled = true
+            addView(bodyContent)
+        }
+        card.addView(scroll)
+
+        val footer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, UiKit.dp(ctx, if (isLandscape) 8 else 12), 0, 0)
+        }
+        if (neutralLabel != null && onNeutral != null) {
+            val neutralBtn = UiKit.makePillButton(ctx, neutralLabel, 0xFF7F1D1D.toInt(), Color.WHITE, 12f, 12, 6) {
+                onNeutral()
+                dialogRef?.dismiss()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = UiKit.dp(ctx, 8) }
+            }
+            footer.addView(neutralBtn)
+        }
+        val spacer = View(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        footer.addView(spacer)
+        val cancelBtn = UiKit.makePillButton(ctx, negativeLabel, UiKit.BG_SURFACE, UiKit.TEXT_PRIMARY, 12f, 14, 6) {
+            dialogRef?.dismiss()
+        }
+        footer.addView(cancelBtn)
+        if (positiveLabel != null && onPositive != null) {
+            val okBtn = UiKit.makePillButton(ctx, positiveLabel, UiKit.ACCENT_BLUE, Color.WHITE, 12f, 16, 6) {
+                onPositive()
+                dialogRef?.dismiss()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = UiKit.dp(ctx, 8) }
+            }
+            footer.addView(okBtn)
+        }
+        card.addView(footer)
+
+        val dialog = Dialog(ctx).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setContentView(card)
+            setCanceledOnTouchOutside(true)
+        }
+        dialogRef = dialog
+
+        val targetW = if (isLandscape) {
+            (sw * landscapeWidthFraction).toInt().coerceIn(
+                UiKit.dp(ctx, 320).coerceAtMost((sw * 0.90f).toInt()),
+                UiKit.dp(ctx, landscapeMaxWidthDp).coerceAtMost((sw * 0.86f).toInt())
+            )
+        } else {
+            (sw * 0.88f).toInt().coerceAtMost(UiKit.dp(ctx, 400))
+        }
+
+        dialog.window?.apply {
+            setType(dialogOverlayType())
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            )
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.30f)
+        }
+        dialog.show()
+        dialog.window?.apply {
+            clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+            setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.CENTER)
+        }
+        card.requestFocus()
+        return dialog
+    }
+
+    private fun showQuickSettingsDialog() {
+        val task = currentTask ?: return
+        val settings = TaskStore.loadSettings(service)
+        val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val (sw, sh) = TaskStore.screenSize(service)
+        val isLandscape = sw > sh
+
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val (rName, etName) = UiKit.makeNumberInputRow(ctx, "任务名称", task.name, "任务名称", isNumber = false, compact = isLandscape)
+        val (rLoop, etLoop) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "循环 (0=无限)" else "循环次数 (0=无限)", task.loopCount.toString(), compact = isLandscape)
+        val (rInt, etInt) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "间隔 (ms)" else "默认点击间隔 (ms)", settings.defaultClickIntervalMs.toString(), compact = isLandscape)
+        val (rPress, etPress) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "按下 (ms)" else "默认按下时长 (ms)", settings.defaultPressDurationMs.toString(), compact = isLandscape)
+        val (rOff, etOff) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "偏移 (±px)" else "随机坐标偏移 (±px)", settings.randomOffsetPx.toString(), compact = isLandscape)
+        val (rDelay, etDelay) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "随机延迟 (ms)" else "随机延迟上限 (ms)", settings.randomDelayMs.toString(), compact = isLandscape)
+
+        // One-tap speed preset chips so gamers can adjust speed without opening keyboard
+        val quickSpeedRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, UiKit.dp(ctx, if (isLandscape) 6 else 8))
+        }
+        listOf("20ms" to 20L, "50ms" to 50L, "100ms" to 100L, "200ms" to 200L, "500ms" to 500L)
+            .forEachIndexed { idx, (label, ms) ->
+                val chip = UiKit.makePillButton(ctx, label, UiKit.BG_SURFACE, 0xFFCBD5E1.toInt(), 11f, 4, 4) {
+                    etInt.setText(ms.toString())
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx > 0) marginStart = UiKit.dp(ctx, 4)
+                    }
+                }
+                quickSpeedRow.addView(chip)
+            }
+        container.addView(quickSpeedRow)
+
+        fun switchRow(label: String, checked: Boolean): Pair<LinearLayout, Switch> {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val pv = UiKit.dp(ctx, if (isLandscape) 3 else 5)
+                setPadding(0, pv, 0, pv)
+            }
+            val tv = TextView(ctx).apply {
+                text = label
+                textSize = if (isLandscape) 12f else 13f
+                setTextColor(UiKit.TEXT_PRIMARY)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val sw = Switch(ctx).apply { isChecked = checked }
+            row.setOnClickListener { sw.toggle() }
+            row.addView(tv)
+            row.addView(sw)
+            return row to sw
+        }
+
+        val (rSwRand, swRand) = switchRow(if (isLandscape) "随机延迟防检测" else "启用随机延迟防检测", settings.enableRandomDelay)
+        val (rSwInd, swInd) = switchRow(if (isLandscape) "点击轨迹黄点" else "显示点击轨迹黄点", settings.showTouchIndicator)
+        val (rSwFold, swFold) = switchRow(if (isLandscape) "运行自动折叠" else "运行时自动折叠侧边栏", settings.autoCollapseOnRun)
+
+        if (isLandscape) {
+            val cols = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+            }
+            val leftCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.08f)
+            }
+            val rightCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = UiKit.dp(ctx, 14)
+                }
+            }
+            leftCol.addView(rName)
+            leftCol.addView(rLoop)
+            leftCol.addView(rInt)
+            leftCol.addView(rPress)
+
+            rightCol.addView(rOff)
+            rightCol.addView(rDelay)
+            rightCol.addView(rSwRand)
+            rightCol.addView(rSwInd)
+            rightCol.addView(rSwFold)
+
+            cols.addView(leftCol)
+            cols.addView(rightCol)
+            container.addView(cols)
+        } else {
+            container.addView(rName)
+            container.addView(rLoop)
+            container.addView(rInt)
+            container.addView(rPress)
+            container.addView(rOff)
+            container.addView(rDelay)
+            container.addView(rSwRand)
+            container.addView(rSwInd)
+            container.addView(rSwFold)
+        }
+
+        showCompactOverlayDialog(
+            title = "快捷设置",
+            bodyContent = container,
+            positiveLabel = "保存",
+            onPositive = {
+                task.name = etName.text.toString().trim().ifEmpty { task.name }
+                task.loopCount = etLoop.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: task.loopCount
+                val newSettings = settings.copy(
+                    defaultClickIntervalMs = etInt.text.toString().toLongOrNull()?.coerceAtLeast(10L) ?: settings.defaultClickIntervalMs,
+                    defaultPressDurationMs = etPress.text.toString().toLongOrNull()?.coerceIn(10L, 60000L) ?: settings.defaultPressDurationMs,
+                    randomOffsetPx = etOff.text.toString().toIntOrNull()?.coerceIn(0, 100) ?: settings.randomOffsetPx,
+                    randomDelayMs = etDelay.text.toString().toIntOrNull()?.coerceIn(0, 1000) ?: settings.randomDelayMs,
+                    enableRandomDelay = swRand.isChecked,
+                    showTouchIndicator = swInd.isChecked,
+                    autoCollapseOnRun = swFold.isChecked
+                )
+                TaskStore.saveSettings(service, newSettings)
+                onTaskChanged(task)
+                Toast.makeText(service, "设置已保存", Toast.LENGTH_SHORT).show()
+            },
+            landscapeWidthFraction = 0.64f,
+            landscapeMaxWidthDp = 560
+        )
+    }
+
+    private fun removeMarkers() {
+        for (m in markers) safeRemove(m.view)
+        markers.clear()
+        swipeLinesView?.updateSegments(emptyList())
+    }
+
+    private fun applyMarkerVisibility() {
+        val vis = if (markersVisible) View.VISIBLE else View.GONE
+        for (m in markers) m.view.visibility = vis
+        swipeLinesView?.visibility = if (!running && markersVisible && hasSwipeAction()) View.VISIBLE else View.GONE
+    }
+
+    private fun rebuildMarkers() {
+        removeMarkers()
+        val task = currentTask ?: return
+        val settings = TaskStore.loadSettings(service)
+        val sizePx = UiKit.dp(service, settings.markerSizeDp)
+
+        task.actions.forEachIndexed { idx, action ->
+            val stepNum = idx + 1
+            when (action.type) {
+                ActionType.SINGLE_CLICK, ActionType.DOUBLE_CLICK, ActionType.LONG_PRESS -> {
+                    val label = if (action.type == ActionType.SINGLE_CLICK) "$stepNum"
+                    else "$stepNum${action.type.shortTag}"
+                    addPointMarker(action, label, action.type.colorHex, sizePx,
+                        getPos = { action.x to action.y },
+                        setPos = { nx, ny -> action.x = nx; action.y = ny }
+                    )
+                }
+                ActionType.AREA_CLICK -> {
+                    val wPx = action.areaWidth.roundToInt().coerceIn(UiKit.dp(service, 56), 900)
+                    val hPx = action.areaHeight.roundToInt().coerceIn(UiKit.dp(service, 56), 900)
+                    val view = AreaTargetView(service, "${stepNum}区域", action.type.colorHex)
+                    val lp = baseScreenParams(wPx, hPx, touchable = !running).apply {
+                        x = (action.x - wPx / 2f).roundToInt()
+                        y = (action.y - hPx / 2f).roundToInt()
+                    }
+                    makeMarkerDraggable(view, lp, wPx, hPx,
+                        onMoved = { cx, cy ->
+                            action.x = cx
+                            action.y = cy
+                            onTaskChanged(task)
+                        },
+                        onTap = { showActionEditDialog(idx, action) }
+                    )
+                    safeAdd(view, lp)
+                    markers.add(AttachedMarker(view, lp))
+                }
+                ActionType.MULTI_TOUCH -> {
+                    if (action.multiPoints.isEmpty()) {
+                        action.multiPoints.add(Point2D(action.x - 90f, action.y))
+                        action.multiPoints.add(Point2D(action.x + 90f, action.y))
+                    }
+                    action.multiPoints.forEachIndexed { pIdx, pt ->
+                        addPointMarker(action, "$stepNum-${pIdx + 1}", action.type.colorHex, sizePx,
+                            getPos = { pt.x to pt.y },
+                            setPos = { nx, ny -> pt.x = nx; pt.y = ny }
+                        )
+                    }
+                }
+                ActionType.SWIPE -> {
+                    addPointMarker(action, "${stepNum}起", action.type.colorHex, sizePx,
+                        getPos = { action.x to action.y },
+                        setPos = { nx, ny -> action.x = nx; action.y = ny; refreshSwipeLines() }
+                    )
+                    addPointMarker(action, "${stepNum}终", 0xFF0EA5E9.toInt(), sizePx,
+                        getPos = { action.endX to action.endY },
+                        setPos = { nx, ny -> action.endX = nx; action.endY = ny; refreshSwipeLines() }
+                    )
+                }
+                ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> {
+                    // System global actions don't require screen coordinates
+                }
+            }
+        }
+        refreshSwipeLines()
+        applyMarkerVisibility()
+        if (running) setMarkersRunningMode(true, false)
+    }
+
+    private fun addPointMarker(
+        action: ClickAction,
+        label: String,
+        color: Int,
+        sizePx: Int,
+        getPos: () -> Pair<Float, Float>,
+        setPos: (Float, Float) -> Unit
+    ) {
+        val task = currentTask ?: return
+        val idx = task.actions.indexOf(action)
+        val (cx0, cy0) = getPos()
+        val view = TargetPointView(service, label, color, sizePx)
+        val lp = baseScreenParams(sizePx, sizePx, touchable = !running).apply {
+            x = (cx0 - sizePx / 2f).roundToInt()
+            y = (cy0 - sizePx / 2f).roundToInt()
+        }
+        makeMarkerDraggable(view, lp, sizePx, sizePx,
+            onMoved = { cx, cy ->
+                setPos(cx, cy)
+                onTaskChanged(task)
+            },
+            onTap = { if (idx >= 0) showActionEditDialog(idx, action) }
+        )
+        safeAdd(view, lp)
+        markers.add(AttachedMarker(view, lp))
+    }
+
+    private fun refreshSwipeLines() {
+        val task = currentTask ?: return
+        val segs = task.actions
+            .filter { it.type == ActionType.SWIPE }
+            .map { SwipeLinesOverlayView.SwipeSegment(it.x, it.y, it.endX, it.endY, it.type.colorHex) }
+        swipeLinesView?.updateSegments(segs)
+        swipeLinesView?.visibility = if (!running && markersVisible && segs.isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeMarkerDraggable(
+        view: View,
+        lp: WindowManager.LayoutParams,
+        wPx: Int,
+        hPx: Int,
+        onMoved: (Float, Float) -> Unit,
+        onTap: () -> Unit
+    ) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var initX = 0
+        var initY = 0
+        var moved = false
+        val slop = UiKit.dpF(service, 8f)
+
+        view.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    initX = lp.x
+                    initY = lp.y
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (hypot(dx.toDouble(), dy.toDouble()) > slop) moved = true
+                    if (moved) {
+                        lp.x = (initX + dx).roundToInt()
+                        lp.y = (initY + dy).roundToInt()
+                        safeUpdate(view, lp)
+                        onMoved(lp.x + wPx / 2f, lp.y + hPx / 2f)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) onTap()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeDraggable(
+        handle: View,
+        target: View,
+        lp: WindowManager.LayoutParams,
+        onClick: (() -> Unit)?
+    ) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var initX = 0
+        var initY = 0
+        var moved = false
+        val slop = UiKit.dpF(service, 8f)
+
+        handle.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    initX = lp.x
+                    initY = lp.y
+                    moved = false
+                    if (onClick != null) {
+                        (v as? SidebarIconButton)?.setPressedVisual(true)
+                        v.animate().cancel()
+                        v.animate()
+                            .scaleX(0.88f)
+                            .scaleY(0.88f)
+                            .setDuration(80L)
+                            .setInterpolator(DecelerateInterpolator())
+                            .start()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (abs(dx) > slop || abs(dy) > slop) moved = true
+                    if (moved) {
+                        if (onClick != null) {
+                            (v as? SidebarIconButton)?.setPressedVisual(false)
+                            v.animate().scaleX(1f).scaleY(1f).setDuration(100L).start()
+                        }
+                        lp.x = (initX + dx).roundToInt()
+                        lp.y = (initY + dy).roundToInt()
+                        safeUpdate(target, lp)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (onClick != null) {
+                        (v as? SidebarIconButton)?.setPressedVisual(false)
+                        v.animate().cancel()
+                        v.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(260L)
+                            .setInterpolator(OvershootInterpolator(2.5f))
+                            .start()
+                    }
+                    if (ev.actionMasked == MotionEvent.ACTION_UP && !moved) onClick?.invoke()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun showAddActionPicker() {
+        val task = currentTask ?: return
+        val settings = TaskStore.loadSettings(service)
+        val (sw, sh) = TaskStore.screenSize(service)
+        val isLandscape = sw > sh
+        val offset = ((task.actions.size % 5) - 2) * UiKit.dpF(service, 28f)
+        val cx = (sw * 0.5f + offset).coerceIn(120f, sw - 120f)
+        val cy = (sh * 0.52f + offset).coerceIn(140f, (sh - 140f).coerceAtLeast(140f))
+
+        val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val container = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        var pickerDialog: Dialog? = null
+
+        fun addType(type: ActionType) {
+            val action = when (type) {
+                ActionType.SINGLE_CLICK -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    pressDurationMs = settings.defaultPressDurationMs,
+                    intervalMs = settings.defaultClickIntervalMs
+                )
+                ActionType.DOUBLE_CLICK -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    pressDurationMs = settings.defaultPressDurationMs,
+                    intervalMs = settings.defaultClickIntervalMs.coerceAtLeast(120L)
+                )
+                ActionType.LONG_PRESS -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    pressDurationMs = settings.defaultLongPressMs,
+                    intervalMs = 200L
+                )
+                ActionType.AREA_CLICK -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    areaWidth = 220f, areaHeight = 220f,
+                    pressDurationMs = settings.defaultPressDurationMs,
+                    intervalMs = settings.defaultClickIntervalMs
+                )
+                ActionType.MULTI_TOUCH -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    multiPoints = mutableListOf(
+                        Point2D((cx - 110f).coerceAtLeast(80f), cy),
+                        Point2D((cx + 110f).coerceAtMost(sw - 80f), cy)
+                    ),
+                    pressDurationMs = settings.defaultPressDurationMs,
+                    intervalMs = settings.defaultClickIntervalMs
+                )
+                ActionType.SWIPE -> ClickAction(
+                    type = type, x = cx, y = (cy + 120f).coerceAtMost(sh - 80f),
+                    endX = cx, endY = (cy - 120f).coerceAtLeast(80f),
+                    pressDurationMs = settings.defaultSwipeDurationMs,
+                    intervalMs = 200L
+                )
+                ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> ClickAction(
+                    type = type, intervalMs = 300L
+                )
+            }
+            task.actions.add(action)
+            onTaskChanged(task)
+            rebuildMarkers()
+            updateControlBarUi()
+            Toast.makeText(service, "已添加步骤 ${task.actions.size}：${type.label}", Toast.LENGTH_SHORT).show()
+            pickerDialog?.dismiss()
+        }
+
+        val entries = ActionType.entries
+        val colsCount = if (isLandscape) 2 else 1
+        var i = 0
+        while (i < entries.size) {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                if (i > 0) setPadding(0, UiKit.dp(ctx, 6), 0, 0)
+            }
+            for (c in 0 until colsCount) {
+                val idx = i + c
+                if (idx < entries.size) {
+                    val type = entries[idx]
+                    val btn = UiKit.makePillButton(ctx, type.label, UiKit.BG_SURFACE, UiKit.TEXT_PRIMARY, 12.5f, 10, 8) {
+                        addType(type)
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (c > 0) marginStart = UiKit.dp(ctx, 8)
+                        }
+                    }
+                    row.addView(btn)
+                }
+            }
+            container.addView(row)
+            i += colsCount
+        }
+
+        pickerDialog = showCompactOverlayDialog(
+            title = "添加动作类型",
+            bodyContent = container,
+            landscapeWidthFraction = 0.46f,
+            landscapeMaxWidthDp = 420
+        )
+    }
+
+    private fun showActionEditDialog(index: Int, action: ClickAction) {
+        val task = currentTask ?: return
+        val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val (sw, sh) = TaskStore.screenSize(service)
+        val isLandscape = sw > sh
+        val container = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+
+        val (rowRepeat, etRepeat) = UiKit.makeNumberInputRow(ctx, "重复次数", action.repeatCount.toString(), compact = isLandscape)
+        val (rowInterval, etInterval) = UiKit.makeNumberInputRow(ctx, "间隔时间 (ms)", action.intervalMs.toString(), compact = isLandscape)
+        val (rowPress, etPress) = UiKit.makeNumberInputRow(ctx, "按下/滑动 (ms)", action.pressDurationMs.toString(), compact = isLandscape)
+        val (rowDelay, etDelay) = UiKit.makeNumberInputRow(ctx, "步前延迟 (ms)", action.delayBeforeMs.toString(), compact = isLandscape)
+
+        var etAreaW: android.widget.EditText? = null
+        var etAreaH: android.widget.EditText? = null
+        val rows = mutableListOf(rowRepeat, rowInterval, rowPress, rowDelay)
+        if (action.type == ActionType.AREA_CLICK) {
+            val (rw, ew) = UiKit.makeNumberInputRow(ctx, "区域宽度 (px)", action.areaWidth.toInt().toString(), compact = isLandscape)
+            val (rh, eh) = UiKit.makeNumberInputRow(ctx, "区域高度 (px)", action.areaHeight.toInt().toString(), compact = isLandscape)
+            etAreaW = ew
+            etAreaH = eh
+            rows.add(rw)
+            rows.add(rh)
+        }
+
+        if (isLandscape) {
+            val cols = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val left = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val right = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = UiKit.dp(ctx, 14)
+                }
+            }
+            rows.forEachIndexed { rIdx, rView ->
+                if (rIdx % 2 == 0) left.addView(rView) else right.addView(rView)
+            }
+            cols.addView(left)
+            cols.addView(right)
+            container.addView(cols)
+        } else {
+            rows.forEach { container.addView(it) }
+        }
+
+        showCompactOverlayDialog(
+            title = "编辑步骤 ${index + 1} · ${action.type.label}",
+            bodyContent = container,
+            positiveLabel = "保存",
+            onPositive = {
+                action.repeatCount = etRepeat.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: action.repeatCount
+                action.intervalMs = etInterval.text.toString().toLongOrNull()?.coerceAtLeast(10L) ?: action.intervalMs
+                action.pressDurationMs = etPress.text.toString().toLongOrNull()?.coerceIn(15L, 60000L) ?: action.pressDurationMs
+                action.delayBeforeMs = etDelay.text.toString().toLongOrNull()?.coerceAtLeast(0L) ?: action.delayBeforeMs
+                etAreaW?.text?.toString()?.toFloatOrNull()?.let { action.areaWidth = it.coerceIn(60f, 1000f) }
+                etAreaH?.text?.toString()?.toFloatOrNull()?.let { action.areaHeight = it.coerceIn(60f, 1000f) }
+                onTaskChanged(task)
+                rebuildMarkers()
+            },
+            neutralLabel = "删除此步",
+            onNeutral = {
+                if (index in task.actions.indices) {
+                    task.actions.removeAt(index)
+                    onTaskChanged(task)
+                    rebuildMarkers()
+                    updateControlBarUi()
+                }
+            },
+            landscapeWidthFraction = 0.60f,
+            landscapeMaxWidthDp = 520
+        )
+    }
+
+    // ==================== Direct Gesture Recorder ====================
+
+    private fun currentDisplayRotation(): Int = try {
+        val dm = service.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        dm.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+    } catch (_: Throwable) {
+        Surface.ROTATION_0
+    }
+
+    private fun mapNormalizedTouchToScreen(nx: Float, ny: Float, sw: Int, sh: Int, rotation: Int): Point2D {
+        val (rx, ry) = when (rotation) {
+            Surface.ROTATION_90 -> ny to (1f - nx)
+            Surface.ROTATION_180 -> (1f - nx) to (1f - ny)
+            Surface.ROTATION_270 -> (1f - ny) to nx
+            else -> nx to ny
+        }
+        return Point2D(
+            x = (rx * sw).coerceIn(1f, (sw - 1).toFloat()),
+            y = (ry * sh).coerceIn(1f, (sh - 1).toFloat())
+        )
+    }
+
+    private fun isPointInsideRecorderBar(sx: Float, sy: Float): Boolean {
+        val bar = recorderBar ?: return false
+        if (!bar.isAttachedToWindow || bar.width <= 0 || bar.height <= 0) return false
+        val loc = IntArray(2)
+        bar.getLocationOnScreen(loc)
+        val pad = UiKit.dpF(service, 10f)
+        val left = loc[0] - pad
+        val top = loc[1] - pad
+        val right = loc[0] + bar.width + pad
+        val bottom = loc[1] + bar.height + pad
+        return sx in left..right && sy in top..bottom
+    }
+
+    private fun pickRecorderOverlayTarget(): Pair<WindowManager, Int> {
+        // Prefer TYPE_APPLICATION_OVERLAY for recording windows to avoid ColorOS fullscreen accessibility guard
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(service)) {
+            val appWm = service.applicationContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            return appWm to WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
+        return wm() to overlayType()
+    }
+
+    private fun makeRecorderParams(
+        type: Int,
+        width: Int,
+        height: Int,
+        touchable: Boolean,
+        fullscreen: Boolean
+    ): WindowManager.LayoutParams {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        return WindowManager.LayoutParams(
+            width,
+            height,
+            type,
+            flags,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (fullscreen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+    }
+
+    private fun hideSidebarAndMarkersTemporarily() {
+        removeMarkers()
+        controlBarView?.let { safeRemove(it) }
+        controlBarView = null
+        controlBarParams = null
+        playStopBtn = null
+        hideBtn = null
+        foldBtn = null
+        middleToolsContainer = null
+        panelCollapsed = false
+        swipeLinesView?.visibility = View.GONE
+    }
+
+    fun startRecording(onComplete: (ClickTask) -> Unit) {
+        dismissRecorder()
+        savedTaskBeforeRecord = currentTask?.deepCopy()
+        hideSidebarAndMarkersTemporarily()
+
+        val tryShizukuPassThrough = ShizukuManager.isReady()
+        if (tryShizukuPassThrough) {
+            recorderExecutor.execute {
+                val started = ShizukuManager.startTouchRecording()
+                mainHandler.post {
+                    if (started) {
+                        attachRecorderUi(shizukuPassThrough = true, onComplete = onComplete)
+                    } else {
+                        Log.w(TAG, "Shizuku getevent recording unavailable, falling back to overlay canvas")
+                        attachRecorderUi(shizukuPassThrough = false, onComplete = onComplete)
+                    }
+                }
+            }
+        } else {
+            attachRecorderUi(shizukuPassThrough = false, onComplete = onComplete)
+        }
+    }
+
+    private fun attachRecorderUi(shizukuPassThrough: Boolean, onComplete: (ClickTask) -> Unit) {
+        val (targetWm, targetType) = pickRecorderOverlayTarget()
+        recorderWm = targetWm
+        val ctx = if (targetType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
+            service.applicationContext
+        } else {
+            uiContext()
+        }
+        val recordedActions = mutableListOf<ClickAction>()
+        val modeTag = if (shizukuPassThrough) "无感穿透录制" else "触控录制"
+        val idleHint = if (shizukuPassThrough) {
+            "⏺ $modeTag（0 步）· 直接正常操作屏幕"
+        } else {
+            "⏺ $modeTag（0 步）· 在屏幕上点击或滑动"
+        }
+
+        val statusTv = TextView(ctx).apply {
+            text = idleHint
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            maxLines = 1
+        }
+
+        fun recordGesture(sx: Float, sy: Float, ex: Float, ey: Float, dur: Long, delay: Long) {
+            val dist = hypot((ex - sx).toDouble(), (ey - sy).toDouble())
+            val action = when {
+                dist >= 25.0 -> ClickAction(
+                    type = ActionType.SWIPE,
+                    x = sx, y = sy, endX = ex, endY = ey,
+                    pressDurationMs = dur.coerceIn(80L, 5000L),
+                    delayBeforeMs = delay,
+                    intervalMs = 80L
+                )
+                dur >= 350L -> ClickAction(
+                    type = ActionType.LONG_PRESS,
+                    x = sx, y = sy,
+                    pressDurationMs = dur.coerceIn(350L, 60000L),
+                    delayBeforeMs = delay,
+                    intervalMs = 80L
+                )
+                else -> ClickAction(
+                    type = ActionType.SINGLE_CLICK,
+                    x = sx, y = sy,
+                    pressDurationMs = dur.coerceIn(20L, 300L),
+                    delayBeforeMs = delay,
+                    intervalMs = 60L
+                )
+            }
+            recordedActions.add(action)
+            statusTv.text = "⏺ $modeTag（${recordedActions.size} 步 · ${action.type.label}）"
+            if (shizukuPassThrough) {
+                ensureTouchIndicator()
+                touchIndicatorView?.visibility = View.VISIBLE
+                touchIndicatorView?.addFlash(
+                    listOf(Point2D(sx, sy)),
+                    if (action.type == ActionType.SWIPE) Point2D(ex, ey) else null
+                )
+            }
+        }
+
+        val bar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiKit.roundedBg(0xEE0F172A.toInt(), UiKit.dpF(ctx, 14f), UiKit.dp(ctx, 1), UiKit.ACCENT_RED)
+            val ph = UiKit.dp(ctx, 10)
+            val pv = UiKit.dp(ctx, 7)
+            setPadding(ph, pv, ph, pv)
+        }
+        statusTv.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+
+        val undoBtn = UiKit.makePillButton(ctx, "撤销", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 11.5f, padH = 8, padV = 5) {
+            if (recordedActions.isNotEmpty()) {
+                recordedActions.removeAt(recordedActions.lastIndex)
+                statusTv.text = if (recordedActions.isEmpty()) idleHint else "⏺ $modeTag（${recordedActions.size} 步）"
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = UiKit.dp(ctx, 6) }
+        }
+
+        val saveBtn = UiKit.makePillButton(ctx, "完成保存", UiKit.ACCENT_GREEN, Color.WHITE, textSizeSp = 11.5f, padH = 10, padV = 5) {
+            val prev = savedTaskBeforeRecord
+            dismissRecorder()
+            if (recordedActions.isEmpty()) {
+                Toast.makeText(service, "未录制到任何动作", Toast.LENGTH_SHORT).show()
+                if (prev != null) showTask(prev)
+            } else {
+                val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                val task = ClickTask(
+                    name = "录制任务 $ts",
+                    loopCount = 1,
+                    actions = recordedActions,
+                    isRecorded = true
+                )
+                onComplete(task)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = UiKit.dp(ctx, 5) }
+        }
+
+        val cancelBtn = UiKit.makePillButton(ctx, "取消", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 11.5f, padH = 8, padV = 5) {
+            val prev = savedTaskBeforeRecord
+            dismissRecorder()
+            if (prev != null) showTask(prev)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = UiKit.dp(ctx, 5) }
+        }
+
+        bar.addView(statusTv)
+        bar.addView(undoBtn)
+        bar.addView(saveBtn)
+        bar.addView(cancelBtn)
+
+        val (sw, sh) = TaskStore.screenSize(service)
+        val isLandscape = sw > sh
+        val barWidth = if (isLandscape) {
+            (sw * 0.62f).toInt().coerceIn(UiKit.dp(ctx, 360).coerceAtMost(sw - UiKit.dp(ctx, 24)), UiKit.dp(ctx, 520))
+        } else {
+            sw - UiKit.dp(ctx, 24)
+        }
+        val barLp = makeRecorderParams(
+            type = targetType,
+            width = barWidth,
+            height = WindowManager.LayoutParams.WRAP_CONTENT,
+            touchable = true,
+            fullscreen = false
+        ).apply {
+            x = (sw - barWidth) / 2
+            y = UiKit.dp(ctx, if (isLandscape) 12 else 42)
+        }
+
+        // Allow dragging the recording bar out of the way of game buttons
+        makeRecorderBarDraggable(statusTv, bar, barLp, targetWm)
+
+        if (!shizukuPassThrough) {
+            val captureView = GestureCaptureCanvasView(ctx) { sx, sy, ex, ey, dur, delay ->
+                recordGesture(sx, sy, ex, ey, dur, delay)
+            }
+            val captureLp = makeRecorderParams(
+                type = targetType,
+                width = WindowManager.LayoutParams.MATCH_PARENT,
+                height = WindowManager.LayoutParams.MATCH_PARENT,
+                touchable = true,
+                fullscreen = true
+            )
+            try {
+                targetWm.addView(captureView, captureLp)
+                recorderCanvas = captureView
+            } catch (e: Exception) {
+                Log.w(TAG, "Recorder capture addView failed on type=$targetType: ${e.message}")
+                val fallbackLp = baseScreenParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    touchable = true
+                )
+                if (safeAdd(captureView, fallbackLp)) {
+                    recorderWm = wm()
+                    recorderCanvas = captureView
+                }
+            }
+        }
+
+        try {
+            (recorderWm ?: targetWm).addView(bar, barLp)
+            recorderBar = bar
+            recorderBarParams = barLp
+        } catch (e: Exception) {
+            Log.w(TAG, "Recorder bar addView failed on type=$targetType: ${e.message}")
+            val fallbackLp = baseScreenParams(barWidth, WindowManager.LayoutParams.WRAP_CONTENT, touchable = true, fullscreen = false).apply {
+                x = barLp.x
+                y = barLp.y
+            }
+            if (safeAdd(bar, fallbackLp)) {
+                recorderWm = wm()
+                recorderBar = bar
+                recorderBarParams = fallbackLp
+            }
+        }
+
+        if (shizukuPassThrough) {
+            shizukuRecordingActive = true
+            val poll = object : Runnable {
+                override fun run() {
+                    if (!shizukuRecordingActive) return
+                    recorderExecutor.execute {
+                        val batch = ShizukuManager.drainRecordedGestures()
+                        if (batch.isNotEmpty() && shizukuRecordingActive) {
+                            mainHandler.post {
+                                if (!shizukuRecordingActive) return@post
+                                val (curW, curH) = TaskStore.screenSize(service)
+                                val rot = currentDisplayRotation()
+                                for (line in batch.lineSequence()) {
+                                    val cols = line.split(",")
+                                    if (cols.size < 6) continue
+                                    val snx = cols[0].toFloatOrNull() ?: continue
+                                    val sny = cols[1].toFloatOrNull() ?: continue
+                                    val enx = cols[2].toFloatOrNull() ?: continue
+                                    val eny = cols[3].toFloatOrNull() ?: continue
+                                    val dur = cols[4].toLongOrNull() ?: 40L
+                                    val delay = cols[5].toLongOrNull() ?: 0L
+                                    val sp = mapNormalizedTouchToScreen(snx, sny, curW, curH, rot)
+                                    val ep = mapNormalizedTouchToScreen(enx, eny, curW, curH, rot)
+                                    if (isPointInsideRecorderBar(sp.x, sp.y)) continue
+                                    recordGesture(sp.x, sp.y, ep.x, ep.y, dur, delay)
+                                }
+                            }
+                        }
+                    }
+                    if (shizukuRecordingActive) {
+                        mainHandler.postDelayed(this, 120L)
+                    }
+                }
+            }
+            recorderPollRunnable = poll
+            mainHandler.postDelayed(poll, 120L)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeRecorderBarDraggable(
+        handle: View,
+        target: View,
+        lp: WindowManager.LayoutParams,
+        windowMgr: WindowManager
+    ) {
+        var downX = 0f
+        var downY = 0f
+        var initX = 0
+        var initY = 0
+        handle.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    initX = lp.x
+                    initY = lp.y
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    lp.x = (initX + ev.rawX - downX).roundToInt()
+                    lp.y = (initY + ev.rawY - downY).roundToInt()
+                    runCatching { if (target.isAttachedToWindow) windowMgr.updateViewLayout(target, lp) }
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun dismissRecorder() {
+        shizukuRecordingActive = false
+        recorderPollRunnable?.let { mainHandler.removeCallbacks(it) }
+        recorderPollRunnable = null
+        recorderExecutor.execute { ShizukuManager.stopTouchRecording() }
+
+        val rWm = recorderWm ?: wm()
+        recorderBar?.let { v ->
+            runCatching { if (v.isAttachedToWindow) rWm.removeViewImmediate(v) }
+        }
+        recorderBar = null
+        recorderBarParams = null
+        recorderCanvas?.let { v ->
+            runCatching { if (v.isAttachedToWindow) rWm.removeViewImmediate(v) }
+        }
+        recorderCanvas = null
+        recorderWm = null
+        touchIndicatorView?.visibility = View.GONE
+    }
+
+    private fun safeAdd(v: View, lp: WindowManager.LayoutParams): Boolean {
+        // 1. Primary attempt with Accessibility WindowContext / TYPE_ACCESSIBILITY_OVERLAY
+        try {
+            wm().addView(v, lp)
+            return true
+        } catch (e: Exception) {
+            Log.w(TAG, "addView(type=${lp.type}) failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+
+        // 2. Retry with fresh service WindowManager (in case token propagated late)
+        try {
+            resetWindowContext()
+            val directWm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            lp.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            directWm.addView(v, lp)
+            cachedWm = directWm
+            activeOverlayType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            return true
+        } catch (e: Exception) {
+            Log.w(TAG, "Retry direct AccessibilityService addView failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+
+        // 3. Fallback to TYPE_APPLICATION_OVERLAY if overlay permission is granted
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(service)) {
+            try {
+                val appWm = service.applicationContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                if (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0) {
+                    lp.alpha = lp.alpha.coerceAtMost(0.45f)
+                }
+                appWm.addView(v, lp)
+                cachedWm = appWm
+                activeOverlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                Log.i(TAG, "Fallback to TYPE_APPLICATION_OVERLAY succeeded")
+                return true
+            } catch (e: Exception) {
+                Log.e(TAG, "Fallback TYPE_APPLICATION_OVERLAY also failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+        return false
+    }
+
+    private fun safeUpdate(v: View, lp: WindowManager.LayoutParams) {
+        try {
+            if (v.isAttachedToWindow) wm().updateViewLayout(v, lp)
+        } catch (e: Exception) {
+            Log.w(TAG, "updateViewLayout failed: ${e.message}")
+        }
+    }
+
+    private fun safeRemove(v: View) {
+        try {
+            if (v.isAttachedToWindow) wm().removeViewImmediate(v)
+        } catch (e: Exception) {
+            Log.w(TAG, "removeViewImmediate failed: ${e.message}")
+        }
+    }
+
+    companion object {
+        private const val TAG = "PureClickerOverlay"
+    }
+}

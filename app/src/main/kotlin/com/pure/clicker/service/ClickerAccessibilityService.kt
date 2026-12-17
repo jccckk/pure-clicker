@@ -1,0 +1,156 @@
+package com.pure.clicker.service
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Intent
+import android.util.Log
+import android.view.accessibility.AccessibilityEvent
+import android.widget.Toast
+import com.pure.clicker.data.TaskStore
+import com.pure.clicker.engine.GestureEngine
+import com.pure.clicker.model.ClickTask
+import com.pure.clicker.model.Point2D
+import com.pure.clicker.overlay.OverlayController
+import com.pure.clicker.shizuku.ShizukuManager
+
+class ClickerAccessibilityService : AccessibilityService() {
+
+    private lateinit var engine: GestureEngine
+    private lateinit var overlayController: OverlayController
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        overlayController = OverlayController(
+            service = this,
+            onStartRequest = { task -> startTask(task) },
+            onStopRequest = { stopTask() },
+            onTaskChanged = { task -> TaskStore.upsertTask(this, task) },
+            onOverlayStateChanged = { notifyStateListeners() }
+        )
+        engine = GestureEngine(
+            service = this,
+            listener = object : GestureEngine.Listener {
+                override fun onStateChanged(
+                    running: Boolean,
+                    currentLoop: Int,
+                    currentStepIndex: Int,
+                    totalDispatched: Long
+                ) {
+                    overlayController.updateRunningState(running, currentLoop, totalDispatched)
+                    notifyStateListeners()
+                }
+
+                override fun onTouchDispatched(points: List<Point2D>, endPoint: Point2D?) {
+                    overlayController.flashTouchIndicator(points, endPoint)
+                }
+
+                override fun onError(message: String) {
+                    Toast.makeText(this@ClickerAccessibilityService, message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+        ShizukuManager.ensureCallbacksRegistered(this)
+        if (TaskStore.loadSettings(this).useShizukuElevation && ShizukuManager.hasPermission()) {
+            ShizukuManager.bindUserService(this)
+        }
+        Log.i(TAG, "ClickerAccessibilityService connected")
+        notifyStateListeners()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Intentionally empty: minimal-privilege clicker does not inspect other apps' events or content.
+    }
+
+    override fun onInterrupt() {
+        stopTask()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        teardown()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        teardown()
+        super.onDestroy()
+    }
+
+    private fun teardown() {
+        if (::engine.isInitialized) engine.shutdown()
+        if (::overlayController.isInitialized) overlayController.shutdown()
+        if (instance === this) instance = null
+        notifyStateListeners()
+    }
+
+    val isTaskRunning: Boolean
+        get() = ::engine.isInitialized && engine.isRunning
+
+    val isOverlayShowing: Boolean
+        get() = ::overlayController.isInitialized && overlayController.isShowing
+
+    fun showTaskOverlay(task: ClickTask): Boolean {
+        if (::engine.isInitialized && engine.isRunning) engine.stop()
+        val ok = overlayController.showTask(task.deepCopy())
+        notifyStateListeners()
+        return ok
+    }
+
+    fun startTask(task: ClickTask) {
+        TaskStore.upsertTask(this, task)
+        val settings = TaskStore.loadSettings(this)
+        if (!overlayController.showTask(task.deepCopy())) {
+            Toast.makeText(this, "悬浮窗创建失败，请在无障碍设置中重新开启「纯净连点器」", Toast.LENGTH_LONG).show()
+            return
+        }
+        overlayController.setMarkersRunningMode(true, settings.autoCollapseOnRun)
+        engine.start(task, settings)
+    }
+
+    fun stopTask() {
+        if (::engine.isInitialized) engine.stop()
+        if (::overlayController.isInitialized) {
+            overlayController.setMarkersRunningMode(false, false)
+        }
+    }
+
+    fun hideOverlay() {
+        stopTask()
+        if (::overlayController.isInitialized) overlayController.dismissAll()
+        notifyStateListeners()
+    }
+
+    fun startRecording(onSaved: (ClickTask) -> Unit) {
+        stopTask()
+        overlayController.startRecording { recordedTask ->
+            TaskStore.upsertTask(this, recordedTask)
+            Toast.makeText(
+                this,
+                "已保存录制任务「${recordedTask.name}」（共 ${recordedTask.actions.size} 步）",
+                Toast.LENGTH_SHORT
+            ).show()
+            onSaved(recordedTask)
+        }
+    }
+
+    companion object {
+        private const val TAG = "PureClickerService"
+
+        @Volatile
+        var instance: ClickerAccessibilityService? = null
+            private set
+
+        private val stateListeners = mutableSetOf<() -> Unit>()
+
+        fun addStateListener(listener: () -> Unit) {
+            stateListeners.add(listener)
+        }
+
+        fun removeStateListener(listener: () -> Unit) {
+            stateListeners.remove(listener)
+        }
+
+        private fun notifyStateListeners() {
+            stateListeners.toList().forEach { it.invoke() }
+        }
+    }
+}
