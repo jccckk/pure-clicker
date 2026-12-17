@@ -46,7 +46,10 @@ class ClickModelsTest {
     fun globalSettingsShizukuDefaultDisabled() {
         val defaults = GlobalSettings()
         assertFalse(defaults.useShizukuElevation)
+        assertTrue(defaults.autoCollapseOnLandscape)
         defaults.useShizukuElevation = true
+        defaults.autoCollapseOnLandscape = false
         assertTrue(defaults.useShizukuElevation)
+        assertFalse(defaults.autoCollapseOnLandscape)
     }
 }

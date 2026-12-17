@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -127,6 +128,83 @@ class OverlayController(
     private val recorderExecutor = Executors.newSingleThreadExecutor()
     private var recorderPollRunnable: Runnable? = null
 
+    private var lastObservedLandscape: Boolean? = null
+    private var displayListenerRegistered = false
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                mainHandler.post { handleOrientationCheck(force = false) }
+            }
+        }
+    }
+
+    private fun isLandscapeScreen(): Boolean {
+        val (sw, sh) = TaskStore.screenSize(service)
+        if (sw != sh) return sw > sh
+        val rot = currentDisplayRotation()
+        return rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270
+    }
+
+    private fun registerDisplayListener() {
+        if (displayListenerRegistered) return
+        runCatching {
+            val dm = service.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            dm.registerDisplayListener(displayListener, mainHandler)
+            displayListenerRegistered = true
+        }
+    }
+
+    private fun unregisterDisplayListener() {
+        if (!displayListenerRegistered) return
+        runCatching {
+            val dm = service.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            dm.unregisterDisplayListener(displayListener)
+        }
+        displayListenerRegistered = false
+    }
+
+    fun onConfigurationChanged(newConfig: Configuration) {
+        val isLand = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE || isLandscapeScreen()
+        mainHandler.post { handleOrientationCheck(force = false, explicitLandscape = isLand) }
+    }
+
+    fun onSettingsUpdated(settings: GlobalSettings) {
+        if (controlBarView == null) return
+        if (settings.autoCollapseOnLandscape && isLandscapeScreen() && !panelCollapsed) {
+            setPanelCollapsed(true)
+        }
+    }
+
+    private fun handleOrientationCheck(force: Boolean, explicitLandscape: Boolean? = null) {
+        val bar = controlBarView ?: return
+        val lp = controlBarParams ?: return
+        val landscape = explicitLandscape ?: isLandscapeScreen()
+        val prev = lastObservedLandscape
+        val changed = prev != null && prev != landscape
+        lastObservedLandscape = landscape
+        if (!changed && !force) return
+
+        val settings = TaskStore.loadSettings(service)
+        val shouldCollapse = landscape && settings.autoCollapseOnLandscape
+        val shouldExpand = !landscape && !running && settings.autoCollapseOnLandscape
+
+        val (sw, sh) = TaskStore.screenSize(service)
+        val estH = if (shouldCollapse || (panelCollapsed && !shouldExpand)) UiKit.dp(service, 108) else UiKit.dp(service, 340)
+        lp.x = lp.x.coerceIn(UiKit.dp(service, 4), (sw - UiKit.dp(service, 56)).coerceAtLeast(UiKit.dp(service, 4)))
+        lp.y = lp.y.coerceIn(UiKit.dp(service, 12), (sh - estH).coerceAtLeast(UiKit.dp(service, 12)))
+        safeUpdate(bar, lp)
+
+        if (shouldCollapse && !panelCollapsed) {
+            Log.i(TAG, "Landscape detected (${sw}x${sh}), auto-collapsing floating sidebar")
+            setPanelCollapsed(true)
+        } else if (shouldExpand && panelCollapsed) {
+            Log.i(TAG, "Portrait restored (${sw}x${sh}), auto-expanding floating sidebar")
+            setPanelCollapsed(false)
+        }
+    }
+
     private fun overlayType(): Int = activeOverlayType
 
     private fun dialogOverlayType(): Int = overlayType()
@@ -214,7 +292,10 @@ class OverlayController(
         if (isRunning && autoCollapse) {
             setPanelCollapsed(true)
         } else if (!isRunning && panelCollapsed) {
-            setPanelCollapsed(false)
+            val keepCollapsedInLandscape = isLandscapeScreen() && TaskStore.loadSettings(service).autoCollapseOnLandscape
+            if (!keepCollapsedInLandscape) {
+                setPanelCollapsed(false)
+            }
         }
         updateControlBarUi()
     }
@@ -224,6 +305,8 @@ class OverlayController(
     }
 
     fun dismissAll() {
+        unregisterDisplayListener()
+        lastObservedLandscape = null
         dismissRecorder()
         removeMarkers()
         controlBarView?.let { safeRemove(it) }
@@ -450,6 +533,15 @@ class OverlayController(
         rail.addView(toggleFoldBtn)
         makeDraggable(rail, rail, lp, onClick = null)
 
+        val landscapeNow = isLandscapeScreen()
+        val startCollapsed = landscapeNow && TaskStore.loadSettings(service).autoCollapseOnLandscape
+        if (startCollapsed) {
+            panelCollapsed = true
+            middleBox.visibility = View.GONE
+            toggleFoldBtn.updateVisual(icon = SidebarIconType.UNFOLD_DOWN, text = "展开")
+            lp.y = ((sh - UiKit.dp(service, 104)) / 2).coerceIn(UiKit.dp(service, 12), (sh - UiKit.dp(service, 104)).coerceAtLeast(12))
+        }
+
         rail.scaleX = 0.86f
         rail.scaleY = 0.86f
         rail.alpha = 0f
@@ -466,6 +558,8 @@ class OverlayController(
             .start()
         controlBarView = rail
         controlBarParams = lp
+        lastObservedLandscape = landscapeNow
+        registerDisplayListener()
         onOverlayStateChanged()
         return true
     }
@@ -727,6 +821,7 @@ class OverlayController(
         val (rSwRand, swRand) = switchRow(if (isLandscape) "随机延迟防检测" else "启用随机延迟防检测", settings.enableRandomDelay)
         val (rSwInd, swInd) = switchRow(if (isLandscape) "点击轨迹黄点" else "显示点击轨迹黄点", settings.showTouchIndicator)
         val (rSwFold, swFold) = switchRow(if (isLandscape) "运行自动折叠" else "运行时自动折叠侧边栏", settings.autoCollapseOnRun)
+        val (rSwLandFold, swLandFold) = switchRow(if (isLandscape) "横屏自动折叠" else "检测到横屏自动折叠悬浮窗", settings.autoCollapseOnLandscape)
 
         if (isLandscape) {
             val cols = LinearLayout(ctx).apply {
@@ -747,6 +842,7 @@ class OverlayController(
             leftCol.addView(rLoop)
             leftCol.addView(rInt)
             leftCol.addView(rPress)
+            leftCol.addView(rSwLandFold)
 
             rightCol.addView(rOff)
             rightCol.addView(rDelay)
@@ -767,6 +863,7 @@ class OverlayController(
             container.addView(rSwRand)
             container.addView(rSwInd)
             container.addView(rSwFold)
+            container.addView(rSwLandFold)
         }
 
         showCompactOverlayDialog(
@@ -783,9 +880,11 @@ class OverlayController(
                     randomDelayMs = etDelay.text.toString().toIntOrNull()?.coerceIn(0, 1000) ?: settings.randomDelayMs,
                     enableRandomDelay = swRand.isChecked,
                     showTouchIndicator = swInd.isChecked,
-                    autoCollapseOnRun = swFold.isChecked
+                    autoCollapseOnRun = swFold.isChecked,
+                    autoCollapseOnLandscape = swLandFold.isChecked
                 )
                 TaskStore.saveSettings(service, newSettings)
+                onSettingsUpdated(newSettings)
                 onTaskChanged(task)
                 Toast.makeText(service, "设置已保存", Toast.LENGTH_SHORT).show()
             },

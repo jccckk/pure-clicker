@@ -183,6 +183,7 @@ data class GlobalSettings(
     var enableRandomDelay: Boolean = true,
     var showTouchIndicator: Boolean = true,
     var autoCollapseOnRun: Boolean = true,
+    var autoCollapseOnLandscape: Boolean = true,
     var markerSizeDp: Int = 44,
     var countdownBeforeRun: Boolean = false,
     var useShizukuElevation: Boolean = false
@@ -198,6 +199,7 @@ data class GlobalSettings(
         put("enableRandomDelay", enableRandomDelay)
         put("showTouchIndicator", showTouchIndicator)
         put("autoCollapseOnRun", autoCollapseOnRun)
+        put("autoCollapseOnLandscape", autoCollapseOnLandscape)
         put("markerSizeDp", markerSizeDp)
         put("countdownBeforeRun", countdownBeforeRun)
         put("useShizukuElevation", useShizukuElevation)
@@ -215,6 +217,7 @@ data class GlobalSettings(
             enableRandomDelay = obj.optBoolean("enableRandomDelay", true),
             showTouchIndicator = obj.optBoolean("showTouchIndicator", true),
             autoCollapseOnRun = obj.optBoolean("autoCollapseOnRun", true),
+            autoCollapseOnLandscape = obj.optBoolean("autoCollapseOnLandscape", true),
             markerSizeDp = obj.optInt("markerSizeDp", 44).coerceIn(32, 64),
             countdownBeforeRun = obj.optBoolean("countdownBeforeRun", false),
             useShizukuElevation = obj.optBoolean("useShizukuElevation", false)

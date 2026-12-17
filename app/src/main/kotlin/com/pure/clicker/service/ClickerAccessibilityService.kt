@@ -2,12 +2,14 @@ package com.pure.clicker.service
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.content.res.Configuration
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import com.pure.clicker.data.TaskStore
 import com.pure.clicker.engine.GestureEngine
 import com.pure.clicker.model.ClickTask
+import com.pure.clicker.model.GlobalSettings
 import com.pure.clicker.model.Point2D
 import com.pure.clicker.overlay.OverlayController
 import com.pure.clicker.shizuku.ShizukuManager
@@ -63,6 +65,19 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         stopTask()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::overlayController.isInitialized) {
+            overlayController.onConfigurationChanged(newConfig)
+        }
+    }
+
+    fun onSettingsUpdated(settings: GlobalSettings) {
+        if (::overlayController.isInitialized) {
+            overlayController.onSettingsUpdated(settings)
+        }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
