@@ -59,6 +59,9 @@ class OverlayController(
     val isShowing: Boolean
         get() = controlBarView != null
 
+    fun isShowingTask(taskId: String): Boolean =
+        controlBarView != null && currentTask?.id == taskId
+
     private fun uiContext(): Context {
         cachedWindowContext?.let { return it }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -155,7 +158,8 @@ class OverlayController(
 
     fun showTask(task: ClickTask): Boolean {
         dismissRecorder()
-        val sameTask = currentTask?.id == task.id
+        val sameInstance = currentTask === task
+        val sameTaskId = currentTask?.id == task.id
         currentTask = task
         if (controlBarView == null) {
             if (!attachControlBar()) {
@@ -166,7 +170,7 @@ class OverlayController(
         }
         ensureTouchIndicator()
         ensureSwipeLinesOverlay()
-        if (!sameTask || markers.isEmpty()) {
+        if (!sameInstance || !sameTaskId || markers.isEmpty()) {
             rebuildMarkers()
         } else {
             refreshSwipeLines()
@@ -814,9 +818,16 @@ class OverlayController(
                 ActionType.SINGLE_CLICK, ActionType.DOUBLE_CLICK, ActionType.LONG_PRESS -> {
                     val label = if (action.type == ActionType.SINGLE_CLICK) "$stepNum"
                     else "$stepNum${action.type.shortTag}"
-                    addPointMarker(action, label, action.type.colorHex, sizePx,
-                        getPos = { action.x to action.y },
-                        setPos = { nx, ny -> action.x = nx; action.y = ny }
+                    addPointMarker(idx, label, action.type.colorHex, sizePx,
+                        getPos = {
+                            val a = currentTask?.actions?.getOrNull(idx) ?: action
+                            a.x to a.y
+                        },
+                        setPos = { nx, ny ->
+                            val a = currentTask?.actions?.getOrNull(idx) ?: return@addPointMarker
+                            a.x = nx
+                            a.y = ny
+                        }
                     )
                 }
                 ActionType.AREA_CLICK -> {
@@ -829,11 +840,17 @@ class OverlayController(
                     }
                     makeMarkerDraggable(view, lp, wPx, hPx,
                         onMoved = { cx, cy ->
-                            action.x = cx
-                            action.y = cy
-                            onTaskChanged(task)
+                            val a = currentTask?.actions?.getOrNull(idx) ?: return@makeMarkerDraggable
+                            a.x = cx
+                            a.y = cy
                         },
-                        onTap = { showActionEditDialog(idx, action) }
+                        onMoveFinished = {
+                            currentTask?.let(onTaskChanged)
+                        },
+                        onTap = {
+                            val a = currentTask?.actions?.getOrNull(idx) ?: return@makeMarkerDraggable
+                            showActionEditDialog(idx, a)
+                        }
                     )
                     safeAdd(view, lp)
                     markers.add(AttachedMarker(view, lp))
@@ -844,20 +861,43 @@ class OverlayController(
                         action.multiPoints.add(Point2D(action.x + 90f, action.y))
                     }
                     action.multiPoints.forEachIndexed { pIdx, pt ->
-                        addPointMarker(action, "$stepNum-${pIdx + 1}", action.type.colorHex, sizePx,
-                            getPos = { pt.x to pt.y },
-                            setPos = { nx, ny -> pt.x = nx; pt.y = ny }
+                        addPointMarker(idx, "$stepNum-${pIdx + 1}", action.type.colorHex, sizePx,
+                            getPos = {
+                                val p = currentTask?.actions?.getOrNull(idx)?.multiPoints?.getOrNull(pIdx) ?: pt
+                                p.x to p.y
+                            },
+                            setPos = { nx, ny ->
+                                val p = currentTask?.actions?.getOrNull(idx)?.multiPoints?.getOrNull(pIdx) ?: return@addPointMarker
+                                p.x = nx
+                                p.y = ny
+                            }
                         )
                     }
                 }
                 ActionType.SWIPE -> {
-                    addPointMarker(action, "${stepNum}起", action.type.colorHex, sizePx,
-                        getPos = { action.x to action.y },
-                        setPos = { nx, ny -> action.x = nx; action.y = ny; refreshSwipeLines() }
+                    addPointMarker(idx, "${stepNum}起", action.type.colorHex, sizePx,
+                        getPos = {
+                            val a = currentTask?.actions?.getOrNull(idx) ?: action
+                            a.x to a.y
+                        },
+                        setPos = { nx, ny ->
+                            val a = currentTask?.actions?.getOrNull(idx) ?: return@addPointMarker
+                            a.x = nx
+                            a.y = ny
+                            refreshSwipeLines()
+                        }
                     )
-                    addPointMarker(action, "${stepNum}终", 0xFF0EA5E9.toInt(), sizePx,
-                        getPos = { action.endX to action.endY },
-                        setPos = { nx, ny -> action.endX = nx; action.endY = ny; refreshSwipeLines() }
+                    addPointMarker(idx, "${stepNum}终", 0xFF0EA5E9.toInt(), sizePx,
+                        getPos = {
+                            val a = currentTask?.actions?.getOrNull(idx) ?: action
+                            a.endX to a.endY
+                        },
+                        setPos = { nx, ny ->
+                            val a = currentTask?.actions?.getOrNull(idx) ?: return@addPointMarker
+                            a.endX = nx
+                            a.endY = ny
+                            refreshSwipeLines()
+                        }
                     )
                 }
                 ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> {
@@ -871,15 +911,13 @@ class OverlayController(
     }
 
     private fun addPointMarker(
-        action: ClickAction,
+        actionIdx: Int,
         label: String,
         color: Int,
         sizePx: Int,
         getPos: () -> Pair<Float, Float>,
         setPos: (Float, Float) -> Unit
     ) {
-        val task = currentTask ?: return
-        val idx = task.actions.indexOf(action)
         val (cx0, cy0) = getPos()
         val view = TargetPointView(service, label, color, sizePx)
         val lp = baseScreenParams(sizePx, sizePx, touchable = !running).apply {
@@ -889,9 +927,14 @@ class OverlayController(
         makeMarkerDraggable(view, lp, sizePx, sizePx,
             onMoved = { cx, cy ->
                 setPos(cx, cy)
-                onTaskChanged(task)
             },
-            onTap = { if (idx >= 0) showActionEditDialog(idx, action) }
+            onMoveFinished = {
+                currentTask?.let(onTaskChanged)
+            },
+            onTap = {
+                val a = currentTask?.actions?.getOrNull(actionIdx) ?: return@makeMarkerDraggable
+                showActionEditDialog(actionIdx, a)
+            }
         )
         safeAdd(view, lp)
         markers.add(AttachedMarker(view, lp))
@@ -913,6 +956,7 @@ class OverlayController(
         wPx: Int,
         hPx: Int,
         onMoved: (Float, Float) -> Unit,
+        onMoveFinished: () -> Unit,
         onTap: () -> Unit
     ) {
         var downRawX = 0f
@@ -944,8 +988,12 @@ class OverlayController(
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) onTap()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (moved) {
+                        onMoveFinished()
+                    } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                        onTap()
+                    }
                     true
                 }
                 else -> false

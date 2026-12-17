@@ -58,4 +58,5 @@ keyPassword=your_key_password
 
 ## 当前版本
 
+- **v1.0.9**（`versionCode = 10`）：修复暂停后中途拖动靶点位置、再次启动仍点击旧坐标的引用不同步问题，并优化靶点拖动流畅度。
 - **v1.0.8**（`versionCode = 9`）：新增 Shizuku 零遮罩无感穿透录制与非 Shizuku 悬浮窗录制优化、Shizuku 自动授权无障碍与持久化自愈、横屏双列紧凑设置与防全屏输入法优化。

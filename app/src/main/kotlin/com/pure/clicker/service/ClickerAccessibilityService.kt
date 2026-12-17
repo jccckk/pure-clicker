@@ -98,9 +98,11 @@ class ClickerAccessibilityService : AccessibilityService() {
     fun startTask(task: ClickTask) {
         TaskStore.upsertTask(this, task)
         val settings = TaskStore.loadSettings(this)
-        if (!overlayController.showTask(task.deepCopy())) {
-            Toast.makeText(this, "悬浮窗创建失败，请在无障碍设置中重新开启「纯净连点器」", Toast.LENGTH_LONG).show()
-            return
+        if (!overlayController.isShowingTask(task.id)) {
+            if (!overlayController.showTask(task.deepCopy())) {
+                Toast.makeText(this, "悬浮窗创建失败，请在无障碍设置中重新开启「纯净连点器」", Toast.LENGTH_LONG).show()
+                return
+            }
         }
         overlayController.setMarkersRunningMode(true, settings.autoCollapseOnRun)
         engine.start(task, settings)
