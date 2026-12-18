@@ -29,7 +29,7 @@ import kotlin.math.sin
 class TargetPointView(
     context: Context,
     label: String,
-    accentColor: Int,
+    private val accentColor: Int,
     sizePx: Int
 ) : FrameLayout(context) {
 
@@ -37,26 +37,29 @@ class TargetPointView(
     private val labelView: TextView
 
     init {
-        val density = context.resources.displayMetrics.density
-        val sizeDp = (sizePx / density).coerceIn(24f, 64f)
-        val stroke = (sizeDp * 0.056f * density).toInt().coerceAtLeast(2)
-        val fill = (accentColor and 0x00FFFFFF) or 0x55000000
-
-        ringView = View(context).apply {
-            background = UiKit.circleBg(fill, stroke, accentColor)
-            layoutParams = LayoutParams(sizePx, sizePx)
-        }
+        ringView = View(context)
         labelView = TextView(context).apply {
             text = label
-            textSize = (sizeDp * 0.27f).coerceIn(8.5f, 16f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
-            layoutParams = LayoutParams(sizePx, sizePx)
         }
         addView(ringView)
         addView(labelView)
+        updateSize(sizePx)
+    }
+
+    fun updateSize(sizePx: Int) {
+        val density = context.resources.displayMetrics.density
+        val sizeDp = (sizePx / density).coerceIn(24f, 64f)
+        val stroke = (sizeDp * 0.056f * density).toInt().coerceAtLeast(2)
+        val fill = (accentColor and 0x00FFFFFF) or 0x55000000
+        ringView.background = UiKit.circleBg(fill, stroke, accentColor)
+        ringView.layoutParams = LayoutParams(sizePx, sizePx)
+        labelView.textSize = (sizeDp * 0.27f).coerceIn(8.5f, 16f)
+        labelView.layoutParams = LayoutParams(sizePx, sizePx)
+        requestLayout()
     }
 
     fun setLabel(text: String) {

@@ -55,6 +55,18 @@ class SettingsActivity : Activity() {
     private var pendingGrantA11y = false
     private val bgExecutor = Executors.newSingleThreadExecutor()
 
+    private val overlaySyncListener: () -> Unit = {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (::markerSizeControl.isInitialized) {
+                val latestDp = TaskStore.loadSettings(this).markerSizeDp
+                if (markerSizeControl.currentSizeDp != latestDp) {
+                    markerSizeControl.setSizeDp(latestDp, notify = false)
+                }
+            }
+        }
+    }
+
     private val shizukuStateListener: () -> Unit = {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
@@ -279,7 +291,7 @@ class SettingsActivity : Activity() {
         presetCard.addView(presetRow)
         content.addView(presetCard)
 
-        // Section 2b: Live-Preview Marker Size Slider Card
+        // Section 2b: Live-Preview Marker Size Slider Card (persists immediately so newly added markers always stay 100% synced)
         content.addView(sectionHeader("悬浮坐标点外观"))
         markerSizeControl = MarkerSizeControlView(
             context = this,
@@ -287,6 +299,11 @@ class SettingsActivity : Activity() {
             darkMode = false,
             compact = isLandscape
         ) { newDp ->
+            val cur = TaskStore.loadSettings(this)
+            if (cur.markerSizeDp != newDp) {
+                cur.markerSizeDp = newDp
+                TaskStore.saveSettings(this, cur)
+            }
             ClickerAccessibilityService.instance?.previewOverlayMarkerSize(newDp)
         }
         content.addView(markerSizeControl)
@@ -522,14 +539,19 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        ClickerAccessibilityService.addStateListener(overlaySyncListener)
+        if (::markerSizeControl.isInitialized) {
+            markerSizeControl.setSizeDp(TaskStore.loadSettings(this).markerSizeDp, notify = false)
+        }
         refreshShizukuUi()
     }
 
+    override fun onPause() {
+        ClickerAccessibilityService.removeStateListener(overlaySyncListener)
+        super.onPause()
+    }
+
     override fun onDestroy() {
-        if (isFinishing) {
-            // Restore persisted marker size in case user previewed slider then left without saving
-            ClickerAccessibilityService.instance?.previewOverlayMarkerSize(TaskStore.loadSettings(this).markerSizeDp)
-        }
         ShizukuManager.removeStateListener(shizukuStateListener)
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermListener) }
         bgExecutor.shutdownNow()

@@ -89,7 +89,7 @@ class MarkerSizeControlView(
         leftTitleCol.addView(titleTv)
         leftTitleCol.addView(valueBadgeTv)
 
-        val previewBoxPx = UiKit.dp(context, if (compact) 58 else 72)
+        val previewBoxPx = UiKit.dp(context, 74)
         previewView = CrosshairPreviewView(context, darkMode).apply {
             layoutParams = LayoutParams(previewBoxPx, previewBoxPx)
         }
@@ -193,7 +193,8 @@ class MarkerSizeControlView(
 
         fun setPreviewSizeDp(dpVal: Int, compact: Boolean) {
             sizeDp = dpVal.coerceIn(MIN_SIZE_DP, MAX_SIZE_DP)
-            scaleFactor = if (compact) 0.78f else 0.92f
+            // Exact 1:1 physical dp diameter matching the real floating TargetPointView on screen
+            scaleFactor = 1.0f
             invalidate()
         }
 
@@ -201,10 +202,10 @@ class MarkerSizeControlView(
             super.onDraw(canvas)
             val cx = width / 2f
             val cy = height / 2f
-            val maxR = minOf(width, height) / 2f - UiKit.dpF(context, 5.5f)
+            val tickLen = UiKit.dpF(context, 3.4f)
+            val maxR = minOf(width, height) / 2f - tickLen - UiKit.dpF(context, 1.5f)
             val rawR = (UiKit.dpF(context, sizeDp.toFloat()) * scaleFactor) / 2f
-            val r = rawR.coerceIn(UiKit.dpF(context, 9.5f), maxR)
-            val tickLen = UiKit.dpF(context, 3.6f)
+            val r = rawR.coerceIn(UiKit.dpF(context, 10f), maxR)
 
             canvas.drawCircle(cx, cy, r, fillPaint)
             canvas.drawCircle(cx, cy, r, ringPaint)
@@ -215,7 +216,7 @@ class MarkerSizeControlView(
             canvas.drawLine(cx - r - tickLen, cy, cx - r, cy, ringPaint)
             canvas.drawLine(cx + r, cy, cx + r + tickLen, cy, ringPaint)
 
-            numPaint.textSize = (r * 0.95f).coerceIn(UiKit.dpF(context, 9.5f), UiKit.dpF(context, 20f))
+            numPaint.textSize = (r * 0.85f).coerceIn(UiKit.dpF(context, 9f), UiKit.dpF(context, 17f))
             val fm = numPaint.fontMetrics
             val baseline = cy - (fm.ascent + fm.descent) / 2f
             canvas.drawText("1", cx, baseline, numPaint)

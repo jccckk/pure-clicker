@@ -125,7 +125,11 @@ class OverlayController(
     private var foldBtn: SidebarIconButton? = null
     private var middleToolsContainer: LinearLayout? = null
 
-    private data class AttachedMarker(val view: View, val params: WindowManager.LayoutParams)
+    private data class AttachedMarker(
+        val view: View,
+        val params: WindowManager.LayoutParams,
+        val getCenter: (() -> Pair<Float, Float>)? = null
+    )
     private val markers = mutableListOf<AttachedMarker>()
 
     private var swipeLinesView: SwipeLinesOverlayView? = null
@@ -206,19 +210,36 @@ class OverlayController(
 
     fun onSettingsUpdated(settings: GlobalSettings) {
         if (controlBarView == null) return
-        if (settings.markerSizeDp != appliedMarkerSizeDp && !running) {
-            rebuildMarkers(overrideSizeDp = settings.markerSizeDp)
+        val targetDp = settings.markerSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP)
+        if (targetDp != appliedMarkerSizeDp && !running) {
+            resizePointMarkersInPlace(targetDp)
         }
         if (settings.autoCollapseOnLandscape && isLandscapeScreen() && !panelCollapsed) {
             setPanelCollapsed(true)
         }
+        onOverlayStateChanged()
     }
 
     fun previewMarkerSize(sizeDp: Int) {
         if (controlBarView == null || running) return
         val clamped = sizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP)
         if (clamped != appliedMarkerSizeDp) {
-            rebuildMarkers(overrideSizeDp = clamped)
+            resizePointMarkersInPlace(clamped)
+        }
+    }
+
+    private fun resizePointMarkersInPlace(sizeDp: Int) {
+        appliedMarkerSizeDp = sizeDp
+        val sizePx = UiKit.dp(service, sizeDp)
+        for (m in markers) {
+            val tv = m.view as? TargetPointView ?: continue
+            val (cx, cy) = m.getCenter?.invoke() ?: ((m.params.x + m.params.width / 2f) to (m.params.y + m.params.height / 2f))
+            tv.updateSize(sizePx)
+            m.params.width = sizePx
+            m.params.height = sizePx
+            m.params.x = (cx - sizePx / 2f).roundToInt()
+            m.params.y = (cy - sizePx / 2f).roundToInt()
+            safeUpdate(tv, m.params)
         }
     }
 
@@ -1161,7 +1182,7 @@ class OverlayController(
         ).setOnDismissListener {
             val savedSize = TaskStore.loadSettings(service).markerSizeDp
             if (appliedMarkerSizeDp != savedSize && !running) {
-                rebuildMarkers(overrideSizeDp = savedSize)
+                resizePointMarkersInPlace(savedSize)
             }
         }
     }
@@ -1314,7 +1335,7 @@ class OverlayController(
             }
         )
         safeAdd(view, lp)
-        markers.add(AttachedMarker(view, lp))
+        markers.add(AttachedMarker(view, lp, getCenter = getPos))
     }
 
     private fun refreshSwipeLines() {
@@ -1361,7 +1382,9 @@ class OverlayController(
                         lp.x = (initX + dx).roundToInt()
                         lp.y = (initY + dy).roundToInt()
                         safeUpdate(view, lp)
-                        onMoved(lp.x + wPx / 2f, lp.y + hPx / 2f)
+                        val curW = if (lp.width > 0) lp.width else wPx
+                        val curH = if (lp.height > 0) lp.height else hPx
+                        onMoved(lp.x + curW / 2f, lp.y + curH / 2f)
                     }
                     true
                 }
