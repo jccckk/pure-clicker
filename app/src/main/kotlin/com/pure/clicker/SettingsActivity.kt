@@ -10,10 +10,12 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -383,61 +385,61 @@ class SettingsActivity : Activity() {
         presetCard.addView(presetRow)
         content.addView(presetCard)
 
-        // Section 3: Timing & Anti-detection Grouped Inset Card
+        // Section 3: Timing & Anti-detection Bento Micro-Cards (Option A)
         content.addView(sectionHeader("动作默认参数与防检测"))
-        val numCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 0, padV = 2, elevationDp = 4f)
-        val numRows = mutableListOf<LinearLayout>()
-        UiKit.makeIosFormRow(this, if (isLandscape) "新步间隔 (ms)" else "全局默认间隔 (新步, ms)", "", compact = isLandscape).let {
-            numRows.add(it.first); etInterval = it.second
-        }
-        UiKit.makeIosFormRow(this, if (isLandscape) "新步按下 (ms)" else "全局默认按下 (新步, ms)", "", compact = isLandscape).let {
-            numRows.add(it.first); etPress = it.second
-        }
-        UiKit.makeIosFormRow(this, if (isLandscape) "默认长按 (ms)" else "默认长按时长 (ms)", "", compact = isLandscape).let { numRows.add(it.first); etLongPress = it.second }
-        UiKit.makeIosFormRow(this, if (isLandscape) "默认滑动 (ms)" else "默认滑动时长 (ms)", "", compact = isLandscape).let { numRows.add(it.first); etSwipe = it.second }
-        UiKit.makeIosFormRow(this, if (isLandscape) "默认循环 (0=无限)" else "新建方案默认循环 (0=无限)", "", compact = isLandscape).let {
-            numRows.add(it.first); etLoop = it.second
-        }
-        UiKit.makeIosFormRow(this, if (isLandscape) "最长运行 (秒,0=不限)" else "单次最长运行 (秒, 0=不限)", "", compact = isLandscape).let { numRows.add(it.first); etMaxRunSec = it.second }
-        UiKit.makeIosFormRow(this, if (isLandscape) "坐标偏移 (±px)" else "随机坐标偏移 (±px)", "", compact = isLandscape).let { numRows.add(it.first); etOffset = it.second }
-        UiKit.makeIosFormRow(this, if (isLandscape) "随机间隔 (0~N ms)" else "随机间隔增量 (0~N ms)", "", compact = isLandscape).let { numRows.add(it.first); randDelayRow = it.first; etRandDelay = it.second }
+        val numCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 12, padV = 12, elevationDp = 4f)
+        val numTiles = mutableListOf<LinearLayout>()
+        makeBentoParamTile("点击间隔", "新步骤默认间隔", "ms").let { numTiles.add(it.first); etInterval = it.second }
+        makeBentoParamTile("按下时长", "单次触摸按住", "ms").let { numTiles.add(it.first); etPress = it.second }
+        makeBentoParamTile("默认长按", "长按动作时长", "ms").let { numTiles.add(it.first); etLongPress = it.second }
+        makeBentoParamTile("默认滑动", "滑动轨迹耗时", "ms").let { numTiles.add(it.first); etSwipe = it.second }
+        makeBentoParamTile("默认循环", "0 = 无限循环", "轮").let { numTiles.add(it.first); etLoop = it.second }
+        makeBentoParamTile("最长运行", "0 = 不限时长", "秒").let { numTiles.add(it.first); etMaxRunSec = it.second }
+        makeBentoParamTile("坐标偏移", "防检测随机落点", "±px").let { numTiles.add(it.first); etOffset = it.second }
+        makeBentoParamTile("随机间隔", "每次随机追加 0~N", "ms").let { numTiles.add(it.first); randDelayRow = it.first; etRandDelay = it.second }
         etInterval.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) { updatePresetHighlights() }
         })
 
+        val tileGapPx = UiKit.dp(this, if (isLandscape) 10 else 8)
         if (isLandscape) {
-            val cols = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val leftCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val rightCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            var lIdx = 0; var rIdx = 0
-            numRows.forEachIndexed { idx, r ->
-                if (idx % 2 == 0) {
-                    if (lIdx > 0) leftCol.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
-                    leftCol.addView(r); lIdx++
-                } else {
-                    if (rIdx > 0) rightCol.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
-                    rightCol.addView(r); rIdx++
+            var rowIdx = 0
+            while (rowIdx < numTiles.size) {
+                val pairRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (rowIdx > 0) topMargin = tileGapPx
+                    }
                 }
+                val leftTile = numTiles[rowIdx].apply {
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                }
+                pairRow.addView(leftTile)
+                if (rowIdx + 1 < numTiles.size) {
+                    val rightTile = numTiles[rowIdx + 1].apply {
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                            marginStart = tileGapPx
+                        }
+                    }
+                    pairRow.addView(rightTile)
+                }
+                numCard.addView(pairRow)
+                rowIdx += 2
             }
-            cols.addView(leftCol)
-            cols.addView(View(this).apply {
-                setBackgroundColor(UiKit.IOS_SEPARATOR)
-                layoutParams = LinearLayout.LayoutParams(UiKit.dp(this@SettingsActivity, 1), LinearLayout.LayoutParams.MATCH_PARENT)
-            })
-            cols.addView(rightCol)
-            numCard.addView(cols)
         } else {
-            numRows.forEachIndexed { idx, r ->
-                if (idx > 0) numCard.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
-                numCard.addView(r)
+            numTiles.forEachIndexed { idx, tile ->
+                tile.layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx > 0) topMargin = tileGapPx
+                }
+                numCard.addView(tile)
             }
         }
         content.addView(numCard)
@@ -1122,6 +1124,100 @@ class SettingsActivity : Activity() {
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(UiKit.IOS_TEXT_SECONDARY)
         setPadding(UiKit.dp(this@SettingsActivity, 8), UiKit.dp(this@SettingsActivity, 14), 0, UiKit.dp(this@SettingsActivity, 6))
+    }
+
+    private fun makeBentoParamTile(title: String, subtitle: String, unit: String): Pair<LinearLayout, EditText> {
+        val stroke1 = UiKit.dp(this, 1).coerceAtLeast(1)
+        val strokeFocus = UiKit.dp(this, 2).coerceAtLeast(2)
+        val tileRadius = UiKit.dpF(this, 14f)
+        val pillRadius = UiKit.dpF(this, 10f)
+
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiKit.roundedBg(0xFFF7F9FC.toInt(), tileRadius, strokeWidthPx = stroke1, strokeColor = 0xFFEDF1F7.toInt())
+            setPadding(UiKit.dp(this@SettingsActivity, 14), UiKit.dp(this@SettingsActivity, 11), UiKit.dp(this@SettingsActivity, 12), UiKit.dp(this@SettingsActivity, 11))
+        }
+
+        val leftCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = UiKit.dp(this@SettingsActivity, 8)
+            }
+        }
+        leftCol.addView(TextView(this).apply {
+            text = title
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_TEXT_PRIMARY)
+            maxLines = 1
+        })
+        leftCol.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 11.5f
+            setTextColor(0xFF94A3B8.toInt())
+            maxLines = 1
+            setPadding(0, UiKit.dp(this@SettingsActivity, 1), 0, 0)
+        })
+
+        val et = EditText(this).apply {
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_TEXT_PRIMARY)
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            inputType = InputType.TYPE_CLASS_NUMBER
+            isSingleLine = true
+            minWidth = UiKit.dp(this@SettingsActivity, 66)
+            minimumWidth = UiKit.dp(this@SettingsActivity, 66)
+            minHeight = UiKit.dp(this@SettingsActivity, 34)
+            minimumHeight = UiKit.dp(this@SettingsActivity, 34)
+            setPadding(UiKit.dp(this@SettingsActivity, 10), UiKit.dp(this@SettingsActivity, 5), UiKit.dp(this@SettingsActivity, 10), UiKit.dp(this@SettingsActivity, 5))
+            background = UiKit.roundedBg(Color.WHITE, pillRadius, strokeWidthPx = stroke1, strokeColor = 0xFFE2E8F0.toInt())
+            elevation = UiKit.dpF(this@SettingsActivity, 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val unitTv = TextView(this).apply {
+            text = unit
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(0xFF94A3B8.toInt())
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            minWidth = UiKit.dp(this@SettingsActivity, 26)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = UiKit.dp(this@SettingsActivity, 6)
+            }
+        }
+
+        et.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                tile.background = UiKit.roundedBg(0xFFF4F9FF.toInt(), tileRadius, strokeWidthPx = stroke1, strokeColor = 0xFFBFDBFE.toInt())
+                et.background = UiKit.roundedBg(Color.WHITE, pillRadius, strokeWidthPx = strokeFocus, strokeColor = UiKit.IOS_BLUE)
+                et.setTextColor(UiKit.IOS_BLUE)
+            } else {
+                tile.background = UiKit.roundedBg(0xFFF7F9FC.toInt(), tileRadius, strokeWidthPx = stroke1, strokeColor = 0xFFEDF1F7.toInt())
+                et.background = UiKit.roundedBg(Color.WHITE, pillRadius, strokeWidthPx = stroke1, strokeColor = 0xFFE2E8F0.toInt())
+                et.setTextColor(UiKit.IOS_TEXT_PRIMARY)
+            }
+        }
+
+        tile.setOnClickListener {
+            et.requestFocus()
+            et.setSelection(et.text.length)
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
+        }
+
+        tile.addView(leftCol)
+        tile.addView(et)
+        tile.addView(unitTv)
+        return tile to et
     }
 
     private fun makeSwitchRow(label: String, padH: Int = 16): Pair<LinearLayout, Switch> {
