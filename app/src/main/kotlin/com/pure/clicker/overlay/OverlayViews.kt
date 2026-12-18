@@ -38,7 +38,8 @@ class TargetPointView(
 
     init {
         val density = context.resources.displayMetrics.density
-        val stroke = (2.5f * density).toInt().coerceAtLeast(2)
+        val sizeDp = (sizePx / density).coerceIn(24f, 64f)
+        val stroke = (sizeDp * 0.056f * density).toInt().coerceAtLeast(2)
         val fill = (accentColor and 0x00FFFFFF) or 0x55000000
 
         ringView = View(context).apply {
@@ -47,7 +48,7 @@ class TargetPointView(
         }
         labelView = TextView(context).apply {
             text = label
-            textSize = 11f
+            textSize = (sizeDp * 0.27f).coerceIn(8.5f, 16f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER

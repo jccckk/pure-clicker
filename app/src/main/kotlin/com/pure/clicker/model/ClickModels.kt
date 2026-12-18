@@ -270,7 +270,7 @@ data class GlobalSettings(
             autoCollapseOnRun = obj.optBoolean("autoCollapseOnRun", true),
             autoCollapseOnLandscape = obj.optBoolean("autoCollapseOnLandscape", true),
             volumeDownLongPressStop = obj.optBoolean("volumeDownLongPressStop", true),
-            markerSizeDp = obj.optInt("markerSizeDp", 44).coerceIn(32, 64),
+            markerSizeDp = obj.optInt("markerSizeDp", 44).coerceIn(24, 64),
             countdownBeforeRun = obj.optBoolean("countdownBeforeRun", false),
             useShizukuElevation = obj.optBoolean("useShizukuElevation", false),
             maxRunSeconds = obj.optLong("maxRunSeconds", 0L).coerceIn(0L, InputBounds.MAX_RUN_SECONDS.toLong()).toInt()

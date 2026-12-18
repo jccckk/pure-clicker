@@ -37,6 +37,7 @@ import com.pure.clicker.model.ClickTask
 import com.pure.clicker.model.GlobalSettings
 import com.pure.clicker.model.Point2D
 import com.pure.clicker.shizuku.ShizukuManager
+import com.pure.clicker.ui.MarkerSizeControlView
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.InputBounds
 import java.text.SimpleDateFormat
@@ -161,6 +162,7 @@ class OverlayController(
     private var lastObservedLandscape: Boolean? = null
     private var lastObservedWidth: Int = 0
     private var lastObservedHeight: Int = 0
+    private var appliedMarkerSizeDp: Int = MarkerSizeControlView.DEFAULT_SIZE_DP
     private var displayListenerRegistered = false
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
@@ -204,8 +206,19 @@ class OverlayController(
 
     fun onSettingsUpdated(settings: GlobalSettings) {
         if (controlBarView == null) return
+        if (settings.markerSizeDp != appliedMarkerSizeDp && !running) {
+            rebuildMarkers(overrideSizeDp = settings.markerSizeDp)
+        }
         if (settings.autoCollapseOnLandscape && isLandscapeScreen() && !panelCollapsed) {
             setPanelCollapsed(true)
+        }
+    }
+
+    fun previewMarkerSize(sizeDp: Int) {
+        if (controlBarView == null || running) return
+        val clamped = sizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP)
+        if (clamped != appliedMarkerSizeDp) {
+            rebuildMarkers(overrideSizeDp = clamped)
         }
     }
 
@@ -996,6 +1009,23 @@ class OverlayController(
         val (rSwLandFold, swLandFold) = switchRow(if (isLandscape) "横屏自动折叠" else "检测到横屏自动折叠悬浮窗", settings.autoCollapseOnLandscape)
         val (rSwVolStop, swVolStop) = switchRow(if (isLandscape) "长按音量减停" else "长按音量减键紧急停止", settings.volumeDownLongPressStop)
 
+        var selectedMarkerSizeDp = settings.markerSizeDp
+        val markerSizeSlider = MarkerSizeControlView(
+            context = ctx,
+            initialSizeDp = settings.markerSizeDp,
+            darkMode = true,
+            compact = true
+        ) { newDp ->
+            selectedMarkerSizeDp = newDp
+            previewMarkerSize(newDp)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiKit.dp(ctx, if (isLandscape) 6 else 8) }
+        }
+        container.addView(markerSizeSlider)
+
         // One-tap speed preset chips so gamers can adjust speed without opening keyboard
         val quickSpeedRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1112,6 +1142,7 @@ class OverlayController(
                     randomOffsetPx = offParsed.value,
                     randomDelayMs = delayParsed.value,
                     maxRunSeconds = maxRunParsed.value,
+                    markerSizeDp = selectedMarkerSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP),
                     enableRandomDelay = swRand.isChecked,
                     showTouchIndicator = swInd.isChecked,
                     autoCollapseOnRun = swFold.isChecked,
@@ -1127,7 +1158,12 @@ class OverlayController(
             },
             landscapeWidthFraction = 0.64f,
             landscapeMaxWidthDp = 560
-        )
+        ).setOnDismissListener {
+            val savedSize = TaskStore.loadSettings(service).markerSizeDp
+            if (appliedMarkerSizeDp != savedSize && !running) {
+                rebuildMarkers(overrideSizeDp = savedSize)
+            }
+        }
     }
 
     private fun removeMarkers() {
@@ -1142,11 +1178,16 @@ class OverlayController(
         swipeLinesView?.visibility = if (!running && markersVisible && hasSwipeAction()) View.VISIBLE else View.GONE
     }
 
-    private fun rebuildMarkers() {
+    private fun rebuildMarkers(overrideSizeDp: Int? = null) {
         removeMarkers()
         val task = currentTask ?: return
         val settings = TaskStore.loadSettings(service)
-        val sizePx = UiKit.dp(service, settings.markerSizeDp)
+        val sizeDp = (overrideSizeDp ?: settings.markerSizeDp).coerceIn(
+            MarkerSizeControlView.MIN_SIZE_DP,
+            MarkerSizeControlView.MAX_SIZE_DP
+        )
+        appliedMarkerSizeDp = sizeDp
+        val sizePx = UiKit.dp(service, sizeDp)
 
         task.actions.forEachIndexed { idx, action ->
             val stepNum = idx + 1

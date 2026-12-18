@@ -160,6 +160,12 @@ class ClickerAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun previewOverlayMarkerSize(sizeDp: Int) {
+        if (::overlayController.isInitialized) {
+            overlayController.previewMarkerSize(sizeDp)
+        }
+    }
+
     override fun onUnbind(intent: Intent?): Boolean {
         teardown()
         return super.onUnbind(intent)

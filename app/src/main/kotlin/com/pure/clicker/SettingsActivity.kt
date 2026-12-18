@@ -21,6 +21,7 @@ import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.shizuku.ShizukuManager
 import com.pure.clicker.shizuku.ShizukuState
 import com.pure.clicker.ui.AppleIconType
+import com.pure.clicker.ui.MarkerSizeControlView
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.BuildInfo
 import com.pure.clicker.util.InputBounds
@@ -36,7 +37,7 @@ class SettingsActivity : Activity() {
     private lateinit var etLoop: EditText
     private lateinit var etOffset: EditText
     private lateinit var etRandDelay: EditText
-    private lateinit var etMarkerSize: EditText
+    private lateinit var markerSizeControl: MarkerSizeControlView
     private lateinit var etMaxRunSec: EditText
     private lateinit var swRandDelay: Switch
     private lateinit var swIndicator: Switch
@@ -278,6 +279,18 @@ class SettingsActivity : Activity() {
         presetCard.addView(presetRow)
         content.addView(presetCard)
 
+        // Section 2b: Live-Preview Marker Size Slider Card
+        content.addView(sectionHeader("悬浮坐标点外观"))
+        markerSizeControl = MarkerSizeControlView(
+            context = this,
+            initialSizeDp = settings.markerSizeDp,
+            darkMode = false,
+            compact = isLandscape
+        ) { newDp ->
+            ClickerAccessibilityService.instance?.previewOverlayMarkerSize(newDp)
+        }
+        content.addView(markerSizeControl)
+
         // Section 3: Timing & Anti-detection Grouped Inset Card
         content.addView(sectionHeader("动作默认参数与防检测"))
         val numCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 0, padV = 2, elevationDp = 4f)
@@ -290,7 +303,6 @@ class SettingsActivity : Activity() {
         UiKit.makeIosFormRow(this, if (isLandscape) "最长运行 (秒,0=不限)" else "单次最长运行 (秒, 0=不限)", "", compact = isLandscape).let { numRows.add(it.first); etMaxRunSec = it.second }
         UiKit.makeIosFormRow(this, if (isLandscape) "坐标偏移 (±px)" else "随机坐标偏移 (±px)", "", compact = isLandscape).let { numRows.add(it.first); etOffset = it.second }
         UiKit.makeIosFormRow(this, if (isLandscape) "随机间隔 (0~N ms)" else "随机间隔增量 (0~N ms)", "", compact = isLandscape).let { numRows.add(it.first); etRandDelay = it.second }
-        UiKit.makeIosFormRow(this, if (isLandscape) "靶点大小 (32~64)" else "悬浮靶点大小 (32~64 dp)", "", compact = isLandscape).let { numRows.add(it.first); etMarkerSize = it.second }
 
         if (isLandscape) {
             val cols = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -443,7 +455,9 @@ class SettingsActivity : Activity() {
             savedInstanceState.getString("etMaxRunSec")?.let { etMaxRunSec.setText(it) }
             savedInstanceState.getString("etOffset")?.let { etOffset.setText(it) }
             savedInstanceState.getString("etRandDelay")?.let { etRandDelay.setText(it) }
-            savedInstanceState.getString("etMarkerSize")?.let { etMarkerSize.setText(it) }
+            if (savedInstanceState.containsKey("markerSizeDp")) {
+                markerSizeControl.setSizeDp(savedInstanceState.getInt("markerSizeDp", settings.markerSizeDp))
+            }
         }
         refreshShizukuUi()
     }
@@ -477,7 +491,7 @@ class SettingsActivity : Activity() {
             autoCollapseOnRun = swAutoCollapse.isChecked,
             autoCollapseOnLandscape = swAutoCollapseLandscape.isChecked,
             volumeDownLongPressStop = swVolDownStop.isChecked,
-            markerSizeDp = InputBounds.parseClampedInt(etMarkerSize.text.toString(), 32, 64, 44).value,
+            markerSizeDp = markerSizeControl.currentSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP),
             countdownBeforeRun = swCountdown.isChecked,
             useShizukuElevation = shizukuOn,
             maxRunSeconds = maxRunParsed.value
@@ -503,7 +517,7 @@ class SettingsActivity : Activity() {
         if (::etMaxRunSec.isInitialized) outState.putString("etMaxRunSec", etMaxRunSec.text.toString())
         if (::etOffset.isInitialized) outState.putString("etOffset", etOffset.text.toString())
         if (::etRandDelay.isInitialized) outState.putString("etRandDelay", etRandDelay.text.toString())
-        if (::etMarkerSize.isInitialized) outState.putString("etMarkerSize", etMarkerSize.text.toString())
+        if (::markerSizeControl.isInitialized) outState.putInt("markerSizeDp", markerSizeControl.currentSizeDp)
     }
 
     override fun onResume() {
@@ -512,6 +526,10 @@ class SettingsActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (isFinishing) {
+            // Restore persisted marker size in case user previewed slider then left without saving
+            ClickerAccessibilityService.instance?.previewOverlayMarkerSize(TaskStore.loadSettings(this).markerSizeDp)
+        }
         ShizukuManager.removeStateListener(shizukuStateListener)
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermListener) }
         bgExecutor.shutdownNow()
@@ -673,7 +691,7 @@ class SettingsActivity : Activity() {
         etMaxRunSec.setText(s.maxRunSeconds.toString())
         etOffset.setText(s.randomOffsetPx.toString())
         etRandDelay.setText(s.randomDelayMs.toString())
-        etMarkerSize.setText(s.markerSizeDp.toString())
+        markerSizeControl.setSizeDp(s.markerSizeDp, notify = true)
         swRandDelay.isChecked = s.enableRandomDelay
         swIndicator.isChecked = s.showTouchIndicator
         swAutoCollapse.isChecked = s.autoCollapseOnRun

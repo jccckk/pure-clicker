@@ -149,6 +149,7 @@ class ClickModelsTest {
         assertEquals(123456789L, sameCopy.updatedAtMillis)
         val defaults = GlobalSettings()
         assertEquals(0, defaults.maxRunSeconds)
+        assertEquals(44, defaults.markerSizeDp)
     }
 
     @Test
