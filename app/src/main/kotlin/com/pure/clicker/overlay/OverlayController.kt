@@ -1835,7 +1835,24 @@ class OverlayController(
                     )
                 }
                 ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> {
-                    // System global actions don't require screen coordinates
+                    // Render a lightweight draggable badge so users can see, reorder/edit delay & interval, or delete global steps in-overlay.
+                    // Note: ActionType.needsMarker stays false so rotation bounds validation never blocks system Back/Home actions.
+                    val (swNow, shNow) = TaskStore.screenSize(service)
+                    val marginX = (sizePx * 0.75f).coerceAtLeast(48f)
+                    val marginY = (sizePx * 0.75f).coerceAtLeast(48f)
+                    addPointMarker(idx, "${stepNum}${action.type.shortTag}", action.type.colorHex, sizePx,
+                        getPos = {
+                            val a = currentTask?.actions?.getOrNull(idx) ?: action
+                            val bx = a.x.coerceIn(marginX, (swNow - marginX).coerceAtLeast(marginX))
+                            val by = a.y.coerceIn(marginY, (shNow - marginY).coerceAtLeast(marginY))
+                            bx to by
+                        },
+                        setPos = { nx, ny ->
+                            val a = currentTask?.actions?.getOrNull(idx) ?: return@addPointMarker
+                            a.x = nx
+                            a.y = ny
+                        }
+                    )
                 }
             }
         }
@@ -2038,9 +2055,26 @@ class OverlayController(
         val settings = TaskStore.loadSettings(service)
         val (sw, sh) = TaskStore.screenSize(service)
         val isLandscape = sw > sh
-        val offset = ((task.actions.size % 5) - 2) * UiKit.dpF(service, 28f)
-        val cx = (sw * 0.5f + offset).coerceIn(120f, sw - 120f)
-        val cy = (sh * 0.52f + offset).coerceIn(140f, (sh - 140f).coerceAtLeast(140f))
+        val density = service.resources.displayMetrics.density
+        val barLp = controlBarParams
+        val barView = controlBarView
+        val barLeft = barLp?.x ?: 0
+        val barTop = barLp?.y ?: 0
+        val spec = sidebarSpec(horizontal = isLandscape, compactVertical = !isLandscape && isCompactHeightDp(sh / density))
+        val barW = if (barView != null && barView.width > 0) barView.width else UiKit.dp(service, spec.estimatedWidthDp(panelCollapsed, paused))
+        val barH = if (barView != null && barView.height > 0) barView.height else UiKit.dp(service, spec.estimatedHeightDp(panelCollapsed, paused))
+        val spawn = computeSpawnPoint(
+            stepIndex = task.actions.size,
+            sw = sw,
+            sh = sh,
+            barLeft = barLeft,
+            barTop = barTop,
+            barRight = if (barLp != null) barLeft + barW else 0,
+            barBottom = if (barLp != null) barTop + barH else 0,
+            density = density
+        )
+        val cx = spawn.x
+        val cy = spawn.y
 
         val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
         val container = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -2088,13 +2122,13 @@ class OverlayController(
                     intervalMs = settings.defaultClickIntervalMs
                 )
                 ActionType.SWIPE -> ClickAction(
-                    type = type, x = cx, y = (cy + 120f).coerceAtMost(sh - 80f),
-                    endX = cx, endY = (cy - 120f).coerceAtLeast(80f),
+                    type = type, x = cx, y = (cy + 110f).coerceAtMost(sh - 90f),
+                    endX = cx, endY = (cy - 110f).coerceAtLeast(120f),
                     pressDurationMs = settings.defaultSwipeDurationMs,
                     intervalMs = 200L
                 )
                 ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> ClickAction(
-                    type = type, intervalMs = 300L
+                    type = type, x = cx, y = cy, intervalMs = 300L
                 )
             }
             task.actions.add(action)
@@ -2153,7 +2187,12 @@ class OverlayController(
 
         var etAreaW: android.widget.EditText? = null
         var etAreaH: android.widget.EditText? = null
-        val rows = mutableListOf(rowRepeat, rowInterval, rowPress, rowDelay)
+        var multiFingerCount = action.multiPoints.size.coerceIn(2, MAX_MULTI_TOUCH_FINGERS)
+        val rows = mutableListOf<View>(rowRepeat, rowInterval)
+        if (action.type.needsMarker) {
+            rows.add(rowPress)
+        }
+        rows.add(rowDelay)
         if (action.type == ActionType.AREA_CLICK) {
             val (rw, ew) = UiKit.makeNumberInputRow(ctx, "区域宽度 (px)", action.areaWidth.toInt().toString(), compact = isLandscape)
             val (rh, eh) = UiKit.makeNumberInputRow(ctx, "区域高度 (px)", action.areaHeight.toInt().toString(), compact = isLandscape)
@@ -2161,6 +2200,44 @@ class OverlayController(
             etAreaH = eh
             rows.add(rw)
             rows.add(rh)
+        }
+        if (action.type == ActionType.MULTI_TOUCH) {
+            val fingerRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val pv = UiKit.dp(ctx, if (isLandscape) 4 else 6)
+                setPadding(0, pv, 0, pv)
+            }
+            fingerRow.addView(TextView(ctx).apply {
+                text = "并发手指数"
+                textSize = if (isLandscape) 12f else 13f
+                setTextColor(UiKit.TEXT_PRIMARY)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            val countTv = TextView(ctx).apply {
+                text = "${multiFingerCount} 指"
+                textSize = if (isLandscape) 12.5f else 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(0xFF38BDF8.toInt())
+                gravity = Gravity.CENTER
+                minWidth = UiKit.dp(ctx, 44)
+            }
+            val minusBtn = UiKit.makePillButton(ctx, "−", UiKit.BG_SURFACE, UiKit.TEXT_PRIMARY, 13f, 11, 4) {
+                if (multiFingerCount > 2) {
+                    multiFingerCount--
+                    countTv.text = "${multiFingerCount} 指"
+                }
+            }
+            val plusBtn = UiKit.makePillButton(ctx, "＋", UiKit.ACCENT_BLUE, Color.WHITE, 13f, 11, 4) {
+                if (multiFingerCount < MAX_MULTI_TOUCH_FINGERS) {
+                    multiFingerCount++
+                    countTv.text = "${multiFingerCount} 指"
+                }
+            }
+            fingerRow.addView(minusBtn)
+            fingerRow.addView(countTv)
+            fingerRow.addView(plusBtn)
+            rows.add(fingerRow)
         }
 
         if (isLandscape) {
@@ -2201,10 +2278,15 @@ class OverlayController(
                 val delayParsed = InputBounds.parseClampedLong(etDelay.text.toString(), 0L, InputBounds.MAX_DELAY_MS, action.delayBeforeMs)
                 action.repeatCount = repParsed.value
                 action.intervalMs = intParsed.value
-                action.pressDurationMs = pressParsed.value
+                if (action.type.needsMarker) {
+                    action.pressDurationMs = pressParsed.value
+                }
                 action.delayBeforeMs = delayParsed.value
                 etAreaW?.text?.toString()?.toFloatOrNull()?.let { action.areaWidth = it.coerceIn(60f, 1000f) }
                 etAreaH?.text?.toString()?.toFloatOrNull()?.let { action.areaHeight = it.coerceIn(60f, 1000f) }
+                if (action.type == ActionType.MULTI_TOUCH) {
+                    adjustMultiTouchFingerCount(action, multiFingerCount, sw, sh)
+                }
                 commitOverlayEdit(task)
                 rebuildMarkers()
                 true
@@ -2777,8 +2859,100 @@ class OverlayController(
         /**
          * Blank drafts with 0 keys are never auto-saved; once >=1 key is added they auto-save.
          */
+        const val MAX_MULTI_TOUCH_FINGERS = 6
+
         fun shouldDiscardBlankDraft(startedAsBlankDraft: Boolean, actionCount: Int): Boolean =
             startedAsBlankDraft && actionCount <= 0
+
+        /**
+         * Computes a clean initial screen coordinate for a newly added floating marker so step #1 appears
+         * in the open center and never collides with the expanded horizontal/vertical floating toolbar.
+         */
+        fun computeSpawnPoint(
+            stepIndex: Int,
+            sw: Int,
+            sh: Int,
+            barLeft: Int,
+            barTop: Int,
+            barRight: Int,
+            barBottom: Int,
+            density: Float
+        ): Point2D {
+            val isLandscape = sw > sh
+            val d = density.coerceAtLeast(1f)
+            val staggerTable = arrayOf(
+                0f to 0f,
+                38f to 24f,
+                -38f to 24f,
+                38f to -24f,
+                -38f to -24f,
+                76f to 0f,
+                -76f to 0f
+            )
+            val (dxDp, dyDp) = staggerTable[stepIndex.coerceAtLeast(0) % staggerTable.size]
+            val minX = 120f.coerceAtMost(sw * 0.25f)
+            val maxX = (sw - minX).coerceAtLeast(minX)
+            val minY = (if (isLandscape) 150f else 140f).coerceAtMost(sh * 0.25f)
+            val maxY = (sh - 140f).coerceAtLeast(minY)
+
+            var cx = (sw * 0.50f + dxDp * d).coerceIn(minX, maxX)
+            var cy = ((if (isLandscape) sh * 0.56f else sh * 0.52f) + dyDp * d).coerceIn(minY, maxY)
+
+            if (barRight > barLeft && barBottom > barTop) {
+                val padX = 88f * d
+                val padY = 64f * d
+                val overlapsBar = cx >= (barLeft - padX) && cx <= (barRight + padX) &&
+                    cy >= (barTop - padY) && cy <= (barBottom + padY)
+                if (overlapsBar) {
+                    val belowY = barBottom + 72f * d
+                    val aboveY = barTop - 72f * d
+                    when {
+                        belowY <= maxY -> cy = belowY
+                        aboveY >= minY -> cy = aboveY
+                        barRight + 88f * d <= maxX -> cx = barRight + 88f * d
+                        barLeft - 88f * d >= minX -> cx = barLeft - 88f * d
+                    }
+                }
+            }
+            return Point2D(cx.coerceIn(minX, maxX), cy.coerceIn(minY, maxY))
+        }
+
+        /**
+         * Adjusts a MULTI_TOUCH action's finger count (2..MAX_MULTI_TOUCH_FINGERS), placing any newly
+         * added fingers symmetrically around the existing centroid and safely within screen bounds.
+         */
+        fun adjustMultiTouchFingerCount(action: ClickAction, targetCount: Int, sw: Int, sh: Int) {
+            val clamped = targetCount.coerceIn(2, MAX_MULTI_TOUCH_FINGERS)
+            val minX = 80f.coerceAtMost(sw * 0.2f)
+            val maxX = (sw - minX).coerceAtLeast(minX)
+            val minY = 100f.coerceAtMost(sh * 0.2f)
+            val maxY = (sh - minY).coerceAtLeast(minY)
+            if (action.multiPoints.isEmpty()) {
+                action.multiPoints.add(Point2D((action.x - 110f).coerceIn(minX, maxX), action.y.coerceIn(minY, maxY)))
+                action.multiPoints.add(Point2D((action.x + 110f).coerceIn(minX, maxX), action.y.coerceIn(minY, maxY)))
+            }
+            while (action.multiPoints.size > clamped) {
+                action.multiPoints.removeAt(action.multiPoints.lastIndex)
+            }
+            val extraOffsets = arrayOf(
+                0f to -110f,
+                0f to 110f,
+                -110f to -110f,
+                110f to 110f
+            )
+            while (action.multiPoints.size < clamped) {
+                val avgX = action.multiPoints.map { it.x }.average().toFloat()
+                val avgY = action.multiPoints.map { it.y }.average().toFloat()
+                val offsetIdx = (action.multiPoints.size - 2).coerceAtLeast(0) % extraOffsets.size
+                val (ox, oy) = extraOffsets[offsetIdx]
+                action.multiPoints.add(
+                    Point2D(
+                        x = (avgX + ox).coerceIn(minX, maxX),
+                        y = (avgY + oy).coerceIn(minY, maxY)
+                    )
+                )
+            }
+        }
 
         fun sidebarSpec(horizontal: Boolean, compactVertical: Boolean = false): SidebarLayoutSpec = when {
             horizontal -> {

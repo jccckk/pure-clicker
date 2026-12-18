@@ -740,9 +740,51 @@ class TaskEditorActivity : Activity() {
             etW = addField("区域宽度 (60~1000)", action.areaWidth.toInt().toString(), first = firstRow); firstRow = false
             etH = addField("区域高度 (60~1000)", action.areaHeight.toInt().toString(), first = false)
         }
+        var multiFingerCount = action.multiPoints.size.coerceIn(2, com.pure.clicker.overlay.OverlayController.MAX_MULTI_TOUCH_FINGERS)
+        if (action.type == ActionType.MULTI_TOUCH) {
+            if (!firstRow) card.addView(UiKit.makeIosDivider(this, insetStartDp = 14))
+            firstRow = false
+            val fingerRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(UiKit.dp(this@TaskEditorActivity, 14), UiKit.dp(this@TaskEditorActivity, 10), UiKit.dp(this@TaskEditorActivity, 14), UiKit.dp(this@TaskEditorActivity, 10))
+            }
+            fingerRow.addView(TextView(this).apply {
+                text = "并发手指数 (2~${com.pure.clicker.overlay.OverlayController.MAX_MULTI_TOUCH_FINGERS}指)"
+                textSize = 14f
+                setTextColor(UiKit.IOS_TEXT_PRIMARY)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            val countTv = TextView(this).apply {
+                text = "${multiFingerCount} 指"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.IOS_BLUE)
+                gravity = Gravity.CENTER
+                minWidth = UiKit.dp(this@TaskEditorActivity, 46)
+            }
+            val minusBtn = UiKit.makePillButton(this, "−", 0xFFE5E7EB.toInt(), UiKit.IOS_TEXT_PRIMARY, 14f, 12, 5) {
+                if (multiFingerCount > 2) {
+                    multiFingerCount--
+                    countTv.text = "${multiFingerCount} 指"
+                }
+            }
+            val plusBtn = UiKit.makePillButton(this, "＋", UiKit.IOS_BLUE, Color.WHITE, 14f, 12, 5) {
+                if (multiFingerCount < com.pure.clicker.overlay.OverlayController.MAX_MULTI_TOUCH_FINGERS) {
+                    multiFingerCount++
+                    countTv.text = "${multiFingerCount} 指"
+                }
+            }
+            fingerRow.addView(minusBtn)
+            fingerRow.addView(countTv)
+            fingerRow.addView(plusBtn)
+            card.addView(fingerRow)
+        }
         val etRep = addField("重复次数", action.repeatCount.toString(), first = firstRow)
         val etInt = addField("间隔时间 (ms)", action.intervalMs.toString(), first = false)
-        val etPress = addField("按下/滑动时长 (ms)", action.pressDurationMs.toString(), first = false)
+        val etPress = if (action.type.needsMarker) {
+            addField("按下/滑动时长 (ms)", action.pressDurationMs.toString(), first = false)
+        } else null
         val etDelay = addField("步骤前延迟 (ms)", action.delayBeforeMs.toString(), first = false)
         box.addView(card)
 
@@ -795,13 +837,18 @@ class TaskEditorActivity : Activity() {
                 return@setOnClickListener
             }
             val intParsed = InputBounds.parseClampedLong(etInt.text.toString(), InputBounds.MIN_INTERVAL_MS, InputBounds.MAX_INTERVAL_MS, action.intervalMs)
-            val pressParsed = InputBounds.parseClampedLong(etPress.text.toString(), 15L, 60000L, action.pressDurationMs)
+            val pressParsed = etPress?.let { InputBounds.parseClampedLong(it.text.toString(), 15L, 60000L, action.pressDurationMs) }
             val delayParsed = InputBounds.parseClampedLong(etDelay.text.toString(), 0L, InputBounds.MAX_DELAY_MS, action.delayBeforeMs)
             etW?.text?.toString()?.toFloatOrNull()?.let { action.areaWidth = it.coerceIn(60f, 1000f) }
             etH?.text?.toString()?.toFloatOrNull()?.let { action.areaHeight = it.coerceIn(60f, 1000f) }
+            if (action.type == ActionType.MULTI_TOUCH) {
+                com.pure.clicker.overlay.OverlayController.adjustMultiTouchFingerCount(action, multiFingerCount, sw, sh)
+            }
             action.repeatCount = repParsed.value
             action.intervalMs = intParsed.value
-            action.pressDurationMs = pressParsed.value
+            if (pressParsed != null) {
+                action.pressDurationMs = pressParsed.value
+            }
             action.delayBeforeMs = delayParsed.value
             renderSteps()
             dialog.dismiss()

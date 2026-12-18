@@ -200,4 +200,56 @@ class ClickModelsTest {
         // Existing saved schemes cleared to 0 keys should NOT be auto-deleted
         assertFalse(OverlayController.shouldDiscardBlankDraft(startedAsBlankDraft = false, actionCount = 0))
     }
+
+    @Test
+    fun computeSpawnPointAvoidsExpandedLandscapeBar() {
+        // MuMu 1600x900 @ 240dpi (density=1.5), expanded horizontal bar at [21..723, 306..390]
+        val pt = OverlayController.computeSpawnPoint(
+            stepIndex = 0,
+            sw = 1600,
+            sh = 900,
+            barLeft = 21,
+            barTop = 306,
+            barRight = 723,
+            barBottom = 390,
+            density = 1.5f
+        )
+        assertTrue("cx=${pt.x} should be centered cleanly", pt.x in 700f..900f)
+        // Must clear barBottom (390) with generous vertical margin so marker/area never overlaps bar
+        assertTrue("cy=${pt.y} must clear expanded barBottom=390", pt.y >= 480f && pt.y <= 760f)
+
+        // When bar sits across the center (e.g., dragged onto middle), spawn pushes cleanly below bar
+        val pushed = OverlayController.computeSpawnPoint(
+            stepIndex = 0,
+            sw = 1600,
+            sh = 900,
+            barLeft = 400,
+            barTop = 460,
+            barRight = 1100,
+            barBottom = 544,
+            density = 1.5f
+        )
+        assertTrue("pushed.y=${pushed.y} must clear barBottom=544", pushed.y >= 620f && pushed.y <= 760f)
+    }
+
+    @Test
+    fun adjustMultiTouchFingerCountScalesCleanlyWithinScreenBounds() {
+        val action = ClickAction(
+            type = ActionType.MULTI_TOUCH,
+            x = 800f,
+            y = 500f,
+            multiPoints = mutableListOf(Point2D(690f, 500f), Point2D(910f, 500f))
+        )
+        OverlayController.adjustMultiTouchFingerCount(action, 4, 1600, 900)
+        assertEquals(4, action.multiPoints.size)
+        for (pt in action.multiPoints) {
+            assertTrue("pt.x=${pt.x} out of bounds", pt.x in 80f..1520f)
+            assertTrue("pt.y=${pt.y} out of bounds", pt.y in 100f..800f)
+        }
+        // Upper clamp to MAX_MULTI_TOUCH_FINGERS (6) and lower clamp to 2
+        OverlayController.adjustMultiTouchFingerCount(action, 10, 1600, 900)
+        assertEquals(OverlayController.MAX_MULTI_TOUCH_FINGERS, action.multiPoints.size)
+        OverlayController.adjustMultiTouchFingerCount(action, 1, 1600, 900)
+        assertEquals(2, action.multiPoints.size)
+    }
 }
