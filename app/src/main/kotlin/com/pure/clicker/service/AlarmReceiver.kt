@@ -5,7 +5,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import com.pure.clicker.data.TaskStore
@@ -34,15 +36,29 @@ class AlarmReceiver : BroadcastReceiver() {
         const val ACTION_SCHEDULED_TASK = "com.pure.clicker.ACTION_SCHEDULED_TASK"
         const val EXTRA_TASK_ID = "task_id"
 
-        fun scheduleTask(context: Context, taskId: String, triggerAtMillis: Long) {
+        fun canScheduleExactAlarms(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            return am.canScheduleExactAlarms()
+        }
+
+        fun buildExactAlarmSettingsIntent(context: Context): Intent =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+            }
+
+        fun scheduleTask(context: Context, taskId: String, triggerAtMillis: Long): Boolean {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val pi = buildPendingIntent(context, taskId)
-            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+            val canExact = canScheduleExactAlarms(context)
             if (canExact) {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
             } else {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
             }
+            return canExact
         }
 
         fun cancelTask(context: Context, taskId: String) {

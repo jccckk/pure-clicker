@@ -847,6 +847,7 @@ class OverlayController(
         val (rSwInd, swInd) = switchRow(if (isLandscape) "点击轨迹黄点" else "显示点击轨迹黄点", settings.showTouchIndicator)
         val (rSwFold, swFold) = switchRow(if (isLandscape) "运行自动折叠" else "运行时自动折叠侧边栏", settings.autoCollapseOnRun)
         val (rSwLandFold, swLandFold) = switchRow(if (isLandscape) "横屏自动折叠" else "检测到横屏自动折叠悬浮窗", settings.autoCollapseOnLandscape)
+        val (rSwVolStop, swVolStop) = switchRow(if (isLandscape) "长按音量减停" else "长按音量减键紧急停止", settings.volumeDownLongPressStop)
 
         if (isLandscape) {
             val cols = LinearLayout(ctx).apply {
@@ -868,6 +869,7 @@ class OverlayController(
             leftCol.addView(rInt)
             leftCol.addView(rPress)
             leftCol.addView(rSwLandFold)
+            leftCol.addView(rSwVolStop)
 
             rightCol.addView(rOff)
             rightCol.addView(rDelay)
@@ -889,6 +891,7 @@ class OverlayController(
             container.addView(rSwInd)
             container.addView(rSwFold)
             container.addView(rSwLandFold)
+            container.addView(rSwVolStop)
         }
 
         showCompactOverlayDialog(
@@ -906,7 +909,8 @@ class OverlayController(
                     enableRandomDelay = swRand.isChecked,
                     showTouchIndicator = swInd.isChecked,
                     autoCollapseOnRun = swFold.isChecked,
-                    autoCollapseOnLandscape = swLandFold.isChecked
+                    autoCollapseOnLandscape = swLandFold.isChecked,
+                    volumeDownLongPressStop = swVolStop.isChecked
                 )
                 TaskStore.saveSettings(service, newSettings)
                 onSettingsUpdated(newSettings)
@@ -1561,12 +1565,15 @@ class OverlayController(
                 Toast.makeText(service, "未录制到任何动作", Toast.LENGTH_SHORT).show()
                 if (prev != null) showTask(prev)
             } else {
+                val (recW, recH) = TaskStore.screenSize(service)
                 val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
                 val task = ClickTask(
                     name = "录制任务 $ts",
                     loopCount = 1,
                     actions = recordedActions,
-                    isRecorded = true
+                    isRecorded = true,
+                    refWidth = recW,
+                    refHeight = recH
                 )
                 onComplete(task)
             }

@@ -369,6 +369,13 @@ class GestureEngine(
         fun validateTaskBounds(task: ClickTask, screenW: Int, screenH: Int): String? {
             val maxX = screenW.toFloat()
             val maxY = screenH.toFloat()
+            val refSuffix = if (task.refWidth > 0 && task.refHeight > 0 &&
+                (task.refWidth != screenW || task.refHeight != screenH)
+            ) {
+                "（原基准 ${task.refWidth}×${task.refHeight}，可在编辑页一键按比例适配）"
+            } else {
+                "，请调整后再启动"
+            }
             fun inBounds(x: Float, y: Float): Boolean =
                 x.isFinite() && y.isFinite() && x in 0f..maxX && y in 0f..maxY
 
@@ -378,22 +385,22 @@ class GestureEngine(
                     ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> Unit
                     ActionType.SINGLE_CLICK, ActionType.DOUBLE_CLICK, ActionType.LONG_PRESS, ActionType.AREA_CLICK -> {
                         if (!inBounds(action.x, action.y)) {
-                            return "第 $step 步（${action.type.label}）坐标 (${action.x.toInt()}, ${action.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})，请调整后再启动"
+                            return "第 $step 步（${action.type.label}）坐标 (${action.x.toInt()}, ${action.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
                         }
                     }
                     ActionType.SWIPE -> {
                         if (!inBounds(action.x, action.y)) {
-                            return "第 $step 步（滑动起点）坐标 (${action.x.toInt()}, ${action.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})，请调整后再启动"
+                            return "第 $step 步（滑动起点）坐标 (${action.x.toInt()}, ${action.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
                         }
                         if (!inBounds(action.endX, action.endY)) {
-                            return "第 $step 步（滑动终点）坐标 (${action.endX.toInt()}, ${action.endY.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})，请调整后再启动"
+                            return "第 $step 步（滑动终点）坐标 (${action.endX.toInt()}, ${action.endY.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
                         }
                     }
                     ActionType.MULTI_TOUCH -> {
                         val pts = if (action.multiPoints.isEmpty()) listOf(Point2D(action.x, action.y)) else action.multiPoints
                         pts.forEachIndexed { pIdx, pt ->
                             if (!inBounds(pt.x, pt.y)) {
-                                return "第 $step 步（多点第 ${pIdx + 1} 指）坐标 (${pt.x.toInt()}, ${pt.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})，请调整后再启动"
+                                return "第 $step 步（多点第 ${pIdx + 1} 指）坐标 (${pt.x.toInt()}, ${pt.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
                             }
                         }
                     }

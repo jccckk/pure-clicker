@@ -38,9 +38,10 @@ class TaskEditorActivity : Activity() {
         super.onCreate(savedInstanceState)
         val taskId = intent.getStringExtra(EXTRA_TASK_ID)
         val settings = TaskStore.loadSettings(this)
+        val (curW, curH) = TaskStore.screenSize(this)
         val existing = if (taskId != null) TaskStore.getTask(this, taskId)?.deepCopy() else null
         isNewTask = existing == null
-        task = existing ?: ClickTask(name = "自定义任务", loopCount = settings.defaultLoopCount)
+        task = existing ?: ClickTask(name = "自定义任务", loopCount = settings.defaultLoopCount, refWidth = curW, refHeight = curH)
         initialSnapshot = buildContentSnapshot(task.name, task.loopCount, task.actions)
 
         window.setSoftInputMode(
@@ -88,6 +89,31 @@ class TaskEditorActivity : Activity() {
         }
         UiKit.makeNumberInputRow(this, "总循环次数 (0=无限)", task.loopCount.toString()).let {
             metaCard.addView(it.first); etLoop = it.second
+        }
+
+        // Resolution mismatch helper banner (allows 1-tap proportional scaling across screens/orientations)
+        if (task.refWidth > 0 && task.refHeight > 0 && (task.refWidth != curW || task.refHeight != curH)) {
+            val scaleRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, UiKit.dp(this@TaskEditorActivity, 6), 0, 0)
+            }
+            val scaleHint = TextView(this).apply {
+                text = "基准分辨率 ${task.refWidth}×${task.refHeight}（当前 ${curW}×${curH}）"
+                textSize = 11.5f
+                setTextColor(0xFFFCD34D.toInt())
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val scaleBtn = UiKit.makePillButton(this, "按比例适配当前屏", UiKit.ACCENT_BLUE, Color.WHITE, 11f, 10, 5) {
+                task = task.scaledTo(curW, curH)
+                renderSteps()
+                scaleHint.text = "✓ 已按比例换算至 ${curW}×${curH}（请点击保存）"
+                scaleHint.setTextColor(0xFF6EE7B7.toInt())
+                Toast.makeText(this, "已按比例换算所有步骤坐标至 ${curW}×${curH}", Toast.LENGTH_SHORT).show()
+            }
+            scaleRow.addView(scaleHint)
+            scaleRow.addView(scaleBtn)
+            metaCard.addView(scaleRow)
         }
 
         // Action buttons row
@@ -199,8 +225,13 @@ class TaskEditorActivity : Activity() {
     }
 
     private fun persistTask() {
+        val (curW, curH) = TaskStore.screenSize(this)
         task.name = etName.text.toString().trim().ifEmpty { "未命名任务" }
         task.loopCount = etLoop.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0
+        if (task.refWidth <= 0 || task.refHeight <= 0) {
+            task.refWidth = curW
+            task.refHeight = curH
+        }
         TaskStore.upsertTask(this, task)
         TaskStore.setActiveTaskId(this, task.id)
         isNewTask = false

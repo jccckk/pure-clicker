@@ -561,6 +561,8 @@ class MainActivity : Activity() {
             task = ClickTask(
                 name = "快捷连点",
                 loopCount = 0,
+                refWidth = w,
+                refHeight = h,
                 actions = mutableListOf(
                     ClickAction(type = ActionType.SINGLE_CLICK, x = w * 0.5f, y = h * 0.5f)
                 )
@@ -751,24 +753,59 @@ class MainActivity : Activity() {
     }
 
     private fun showScheduleDialog(task: ClickTask) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = UiKit.dp(this@MainActivity, 16)
+            setPadding(pad, UiKit.dp(this@MainActivity, 10), pad, UiKit.dp(this@MainActivity, 10))
+        }
+        val exactReady = AlarmReceiver.canScheduleExactAlarms(this)
+        val permHint = TextView(this).apply {
+            text = if (exactReady) {
+                "✓ 精确闹钟权限已就绪（按秒准时触发）"
+            } else {
+                "⚠ 尚未授予「闹钟和提醒」精确权限，定时可能延迟数分钟，建议先授权"
+            }
+            textSize = 12f
+            setTextColor(if (exactReady) 0xFF6EE7B7.toInt() else 0xFFFCD34D.toInt())
+            setPadding(0, 0, 0, UiKit.dp(this@MainActivity, 8))
+        }
+        box.addView(permHint)
+        if (!exactReady) {
+            val grantBtn = UiKit.makePillButton(this, "去授予精确闹钟权限", UiKit.ACCENT_AMBER, 0xFF0F172A.toInt(), 12f, 12, 7) {
+                runCatching { startActivity(AlarmReceiver.buildExactAlarmSettingsIntent(this)) }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = UiKit.dp(this@MainActivity, 10) }
+            }
+            box.addView(grantBtn)
+        }
+
         val (row, etSec) = UiKit.makeNumberInputRow(this, "多少秒后自动启动", "10")
-        val pad = UiKit.dp(this, 16)
-        row.setPadding(pad, pad, pad, pad)
+        box.addView(row)
+
         AlertDialog.Builder(this)
             .setTitle("定时启动 · ${task.name}")
-            .setView(row)
+            .setView(box)
             .setPositiveButton("设置定时") { _, _ ->
                 val sec = etSec.text.toString().toLongOrNull()?.coerceIn(3L, 86400L) ?: 10L
                 val triggerAt = System.currentTimeMillis() + sec * 1000L
                 task.scheduledAtMillis = triggerAt
                 TaskStore.upsertTask(this, task)
-                AlarmReceiver.scheduleTask(this, task.id, triggerAt)
-                Toast.makeText(this, "已设定 ${sec} 秒后自动启动", Toast.LENGTH_LONG).show()
+                val usedExact = AlarmReceiver.scheduleTask(this, task.id, triggerAt)
+                val msg = if (usedExact) {
+                    "已设定 ${sec} 秒后精确启动"
+                } else {
+                    "已设定 ${sec} 秒后启动（未授精确闹钟权限，可能略有延迟）"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             }
             .setNeutralButton("取消定时") { _, _ ->
                 task.scheduledAtMillis = 0L
                 TaskStore.upsertTask(this, task)
                 AlarmReceiver.cancelTask(this, task.id)
+                Toast.makeText(this, "已取消定时任务", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("关闭", null)
             .show()
@@ -793,10 +830,16 @@ class MainActivity : Activity() {
             .setView(box)
             .setPositiveButton("导入") { _, _ ->
                 try {
-                    val imported = TaskStore.importTaskJson(this, et.text.toString())
-                    TaskStore.setActiveTaskId(this, imported.id)
+                    val res = TaskStore.importTaskJsonDetailed(this, et.text.toString())
+                    TaskStore.setActiveTaskId(this, res.task.id)
                     refreshActiveTaskChip()
-                    Toast.makeText(this, "已导入「${imported.name}」", Toast.LENGTH_SHORT).show()
+                    val msg = if (res.autoScaled) {
+                        val (sw, sh) = TaskStore.screenSize(this)
+                        "已导入「${res.task.name}」（已从 ${res.sourceResolution} 按比例适配至 ${sw}×${sh}）"
+                    } else {
+                        "已导入「${res.task.name}」"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
                     Toast.makeText(this, "JSON 格式无效：${e.message}", Toast.LENGTH_SHORT).show()
                 }

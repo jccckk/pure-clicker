@@ -37,6 +37,7 @@ class SettingsActivity : Activity() {
     private lateinit var swIndicator: Switch
     private lateinit var swAutoCollapse: Switch
     private lateinit var swAutoCollapseLandscape: Switch
+    private lateinit var swVolDownStop: Switch
     private lateinit var swCountdown: Switch
 
     private lateinit var swShizuku: Switch
@@ -293,6 +294,7 @@ class SettingsActivity : Activity() {
         makeSwitchRow(if (isLandscape) "显示黄点/滑动轨迹" else "执行时显示黄点/滑动轨迹提示").let { toggleRows.add(it.first); swIndicator = it.second }
         makeSwitchRow(if (isLandscape) "运行自动贴边收起" else "运行时悬浮控制条自动贴边收起").let { toggleRows.add(it.first); swAutoCollapse = it.second }
         makeSwitchRow(if (isLandscape) "横屏自动折叠悬浮窗" else "检测到横屏时自动折叠悬浮窗").let { toggleRows.add(it.first); swAutoCollapseLandscape = it.second }
+        makeSwitchRow(if (isLandscape) "长按音量减紧急停止" else "长按音量减键（0.5秒）紧急停止连点").let { toggleRows.add(it.first); swVolDownStop = it.second }
         makeSwitchRow(if (isLandscape) "启动前倒计时 3 秒" else "启动任务前倒计时 3 秒").let { toggleRows.add(it.first); swCountdown = it.second }
         if (isLandscape) {
             val cols = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -366,6 +368,7 @@ class SettingsActivity : Activity() {
                 showTouchIndicator = swIndicator.isChecked,
                 autoCollapseOnRun = swAutoCollapse.isChecked,
                 autoCollapseOnLandscape = swAutoCollapseLandscape.isChecked,
+                volumeDownLongPressStop = swVolDownStop.isChecked,
                 markerSizeDp = etMarkerSize.text.toString().toIntOrNull()?.coerceIn(32, 64) ?: 44,
                 countdownBeforeRun = swCountdown.isChecked,
                 useShizukuElevation = shizukuOn
@@ -572,6 +575,7 @@ class SettingsActivity : Activity() {
         swIndicator.isChecked = s.showTouchIndicator
         swAutoCollapse.isChecked = s.autoCollapseOnRun
         swAutoCollapseLandscape.isChecked = s.autoCollapseOnLandscape
+        swVolDownStop.isChecked = s.volumeDownLongPressStop
         swCountdown.isChecked = s.countdownBeforeRun
         val canBeOn = s.useShizukuElevation && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission()
         setShizukuSwitchQuietly(canBeOn)

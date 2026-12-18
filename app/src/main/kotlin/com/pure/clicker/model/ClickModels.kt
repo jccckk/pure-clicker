@@ -130,7 +130,9 @@ data class ClickTask(
     var actions: MutableList<ClickAction> = mutableListOf(),
     var isRecorded: Boolean = false,
     var scheduledAtMillis: Long = 0L,
-    var updatedAtMillis: Long = System.currentTimeMillis()
+    var updatedAtMillis: Long = System.currentTimeMillis(),
+    var refWidth: Int = 0,
+    var refHeight: Int = 0
 ) {
     fun deepCopy(newId: Boolean = false, newName: String? = null): ClickTask = copy(
         id = if (newId) UUID.randomUUID().toString() else id,
@@ -140,6 +142,46 @@ data class ClickTask(
         updatedAtMillis = System.currentTimeMillis()
     )
 
+    /**
+     * Proportionally scales all coordinate-based actions from (refWidth, refHeight) to (targetW, targetH).
+     * Returns a deep copy stamped with the new reference dimensions.
+     */
+    fun scaledTo(targetW: Int, targetH: Int): ClickTask {
+        val copy = deepCopy()
+        if (refWidth <= 0 || refHeight <= 0 || targetW <= 0 || targetH <= 0) {
+            copy.refWidth = targetW
+            copy.refHeight = targetH
+            return copy
+        }
+        if (refWidth == targetW && refHeight == targetH) return copy
+        val sx = targetW.toFloat() / refWidth.toFloat()
+        val sy = targetH.toFloat() / refHeight.toFloat()
+        val maxX = targetW.toFloat()
+        val maxY = targetH.toFloat()
+        for (a in copy.actions) {
+            if (!a.type.needsMarker) continue
+            a.x = (a.x * sx).coerceIn(0f, maxX)
+            a.y = (a.y * sy).coerceIn(0f, maxY)
+            if (a.type == ActionType.SWIPE) {
+                a.endX = (a.endX * sx).coerceIn(0f, maxX)
+                a.endY = (a.endY * sy).coerceIn(0f, maxY)
+            }
+            if (a.type == ActionType.AREA_CLICK) {
+                a.areaWidth = (a.areaWidth * sx).coerceIn(60f, 1000f)
+                a.areaHeight = (a.areaHeight * sy).coerceIn(60f, 1000f)
+            }
+            if (a.type == ActionType.MULTI_TOUCH) {
+                for (pt in a.multiPoints) {
+                    pt.x = (pt.x * sx).coerceIn(0f, maxX)
+                    pt.y = (pt.y * sy).coerceIn(0f, maxY)
+                }
+            }
+        }
+        copy.refWidth = targetW
+        copy.refHeight = targetH
+        return copy
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
@@ -147,6 +189,8 @@ data class ClickTask(
         put("isRecorded", isRecorded)
         put("scheduledAtMillis", scheduledAtMillis)
         put("updatedAtMillis", updatedAtMillis)
+        put("refWidth", refWidth)
+        put("refHeight", refHeight)
         put("actions", JSONArray().apply { actions.forEach { put(it.toJson()) } })
     }
 
@@ -166,7 +210,9 @@ data class ClickTask(
                 actions = acts,
                 isRecorded = obj.optBoolean("isRecorded", false),
                 scheduledAtMillis = obj.optLong("scheduledAtMillis", 0L),
-                updatedAtMillis = obj.optLong("updatedAtMillis", System.currentTimeMillis())
+                updatedAtMillis = obj.optLong("updatedAtMillis", System.currentTimeMillis()),
+                refWidth = obj.optInt("refWidth", 0).coerceAtLeast(0),
+                refHeight = obj.optInt("refHeight", 0).coerceAtLeast(0)
             )
         }
     }
@@ -184,6 +230,7 @@ data class GlobalSettings(
     var showTouchIndicator: Boolean = true,
     var autoCollapseOnRun: Boolean = true,
     var autoCollapseOnLandscape: Boolean = true,
+    var volumeDownLongPressStop: Boolean = true,
     var markerSizeDp: Int = 44,
     var countdownBeforeRun: Boolean = false,
     var useShizukuElevation: Boolean = false
@@ -200,6 +247,7 @@ data class GlobalSettings(
         put("showTouchIndicator", showTouchIndicator)
         put("autoCollapseOnRun", autoCollapseOnRun)
         put("autoCollapseOnLandscape", autoCollapseOnLandscape)
+        put("volumeDownLongPressStop", volumeDownLongPressStop)
         put("markerSizeDp", markerSizeDp)
         put("countdownBeforeRun", countdownBeforeRun)
         put("useShizukuElevation", useShizukuElevation)
@@ -218,6 +266,7 @@ data class GlobalSettings(
             showTouchIndicator = obj.optBoolean("showTouchIndicator", true),
             autoCollapseOnRun = obj.optBoolean("autoCollapseOnRun", true),
             autoCollapseOnLandscape = obj.optBoolean("autoCollapseOnLandscape", true),
+            volumeDownLongPressStop = obj.optBoolean("volumeDownLongPressStop", true),
             markerSizeDp = obj.optInt("markerSizeDp", 44).coerceIn(32, 64),
             countdownBeforeRun = obj.optBoolean("countdownBeforeRun", false),
             useShizukuElevation = obj.optBoolean("useShizukuElevation", false)

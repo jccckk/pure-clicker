@@ -4,8 +4,12 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import com.pure.clicker.data.TaskStore
@@ -21,6 +25,15 @@ class ClickerAccessibilityService : AccessibilityService() {
     private lateinit var engine: GestureEngine
     private lateinit var overlayController: OverlayController
     private var tornDown = false
+
+    private val keyHandler = Handler(Looper.getMainLooper())
+    private var volDownDownAtMs = 0L
+    private var volDownStopTriggered = false
+    private val volDownStopRunnable = Runnable {
+        if (isTaskRunning) {
+            triggerVolumeDownEmergencyStop()
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -67,6 +80,56 @@ class ClickerAccessibilityService : AccessibilityService() {
         // Intentionally empty: minimal-privilege clicker does not inspect other apps' events or content.
     }
 
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        if (event == null || event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        if (!isTaskRunning && !volDownStopTriggered) return false
+        if (!volDownStopTriggered && !TaskStore.loadSettings(this).volumeDownLongPressStop) return false
+
+        val eventDurationMs = (event.eventTime - event.downTime).coerceAtLeast(0L)
+        Log.d(TAG, "onKeyEvent VOL_DOWN action=${event.action} repeat=${event.repeatCount} dur=${eventDurationMs}ms isLong=${event.isLongPress}")
+
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (volDownStopTriggered) return true
+                if (event.repeatCount == 0) {
+                    volDownDownAtMs = SystemClock.uptimeMillis()
+                    keyHandler.removeCallbacks(volDownStopRunnable)
+                    keyHandler.postDelayed(volDownStopRunnable, VOLUME_LONG_PRESS_MS)
+                    // Do not consume initial DOWN so short tap still adjusts volume normally
+                    return false
+                }
+                val heldMs = SystemClock.uptimeMillis() - volDownDownAtMs
+                if (event.isLongPress || eventDurationMs >= VOLUME_EVENT_LONG_PRESS_MS || heldMs >= VOLUME_LONG_PRESS_MS) {
+                    triggerVolumeDownEmergencyStop()
+                    return true
+                }
+                return false
+            }
+            KeyEvent.ACTION_UP -> {
+                keyHandler.removeCallbacks(volDownStopRunnable)
+                val heldMs = if (volDownDownAtMs > 0L) SystemClock.uptimeMillis() - volDownDownAtMs else 0L
+                if (!volDownStopTriggered && (eventDurationMs >= VOLUME_LONG_PRESS_MS || heldMs >= VOLUME_LONG_PRESS_MS)) {
+                    triggerVolumeDownEmergencyStop()
+                }
+                if (volDownStopTriggered) {
+                    volDownStopTriggered = false
+                    return true
+                }
+                return false
+            }
+        }
+        return false
+    }
+
+    private fun triggerVolumeDownEmergencyStop() {
+        if (volDownStopTriggered) return
+        volDownStopTriggered = true
+        keyHandler.removeCallbacks(volDownStopRunnable)
+        Log.i(TAG, "Emergency stop triggered via long-press Volume Down")
+        stopTask()
+        Toast.makeText(this, "已长按音量减键紧急停止连点", Toast.LENGTH_SHORT).show()
+    }
+
     override fun onInterrupt() {
         stopTask()
     }
@@ -97,6 +160,8 @@ class ClickerAccessibilityService : AccessibilityService() {
     private fun teardown() {
         if (tornDown) return
         tornDown = true
+        keyHandler.removeCallbacksAndMessages(null)
+        volDownStopTriggered = false
         if (::engine.isInitialized) engine.shutdown()
         if (::overlayController.isInitialized) overlayController.shutdown()
         if (instance === this) instance = null
@@ -112,37 +177,58 @@ class ClickerAccessibilityService : AccessibilityService() {
     val currentOverlayTask: ClickTask?
         get() = if (::overlayController.isInitialized) overlayController.currentOverlayTask else null
 
+    private fun adaptTaskIfSameOrientation(task: ClickTask): ClickTask {
+        val (sw, sh) = TaskStore.screenSize(this)
+        if (task.refWidth > 0 && task.refHeight > 0 &&
+            (task.refWidth != sw || task.refHeight != sh) &&
+            (task.refWidth > task.refHeight) == (sw > sh)
+        ) {
+            return task.scaledTo(sw, sh)
+        }
+        return task.deepCopy()
+    }
+
     fun showTaskOverlay(task: ClickTask): Boolean {
         if (::engine.isInitialized && engine.isRunning) engine.stop()
-        TaskStore.setActiveTaskId(this, task.id)
-        val ok = overlayController.showTask(task.deepCopy())
+        val prepared = adaptTaskIfSameOrientation(task)
+        TaskStore.setActiveTaskId(this, prepared.id)
+        val ok = overlayController.showTask(prepared)
         notifyStateListeners()
         return ok
     }
 
     fun startTask(task: ClickTask) {
         val (sw, sh) = TaskStore.screenSize(this)
-        val boundsErr = GestureEngine.validateTaskBounds(task, sw, sh)
+        val effective = if (task.refWidth > 0 && task.refHeight > 0 &&
+            (task.refWidth != sw || task.refHeight != sh) &&
+            (task.refWidth > task.refHeight) == (sw > sh)
+        ) {
+            task.scaledTo(sw, sh)
+        } else {
+            task
+        }
+        val boundsErr = GestureEngine.validateTaskBounds(effective, sw, sh)
         if (boundsErr != null) {
             Toast.makeText(this, boundsErr, Toast.LENGTH_LONG).show()
             return
         }
-        TaskStore.upsertTask(this, task)
-        TaskStore.setActiveTaskId(this, task.id)
+        TaskStore.upsertTask(this, effective)
+        TaskStore.setActiveTaskId(this, effective.id)
         val settings = TaskStore.loadSettings(this)
-        if (!overlayController.isShowingTask(task.id)) {
-            if (!overlayController.showTask(task.deepCopy())) {
+        if (!overlayController.isShowingTask(effective.id)) {
+            if (!overlayController.showTask(effective.deepCopy())) {
                 Toast.makeText(this, "悬浮窗创建失败，请在无障碍设置中重新开启「纯净连点器」", Toast.LENGTH_LONG).show()
                 return
             }
         }
         overlayController.setMarkersRunningMode(true, settings.autoCollapseOnRun)
-        if (!engine.start(task, settings)) {
+        if (!engine.start(effective, settings)) {
             overlayController.setMarkersRunningMode(false, false)
         }
     }
 
     fun stopTask() {
+        keyHandler.removeCallbacks(volDownStopRunnable)
         if (::engine.isInitialized) engine.stop()
         if (::overlayController.isInitialized) {
             overlayController.setMarkersRunningMode(false, false)
@@ -170,6 +256,8 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "PureClickerService"
+        private const val VOLUME_LONG_PRESS_MS = 450L
+        private const val VOLUME_EVENT_LONG_PRESS_MS = 380L
 
         @Volatile
         var instance: ClickerAccessibilityService? = null

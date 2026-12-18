@@ -61,6 +61,11 @@ object TaskStore {
         loadTasks(context).firstOrNull { it.id == taskId }
 
     fun upsertTask(context: Context, task: ClickTask) {
+        if (task.refWidth <= 0 || task.refHeight <= 0) {
+            val (w, h) = screenSize(context)
+            task.refWidth = w
+            task.refHeight = h
+        }
         task.updatedAtMillis = System.currentTimeMillis()
         val list = loadTasks(context)
         val idx = list.indexOfFirst { it.id == task.id }
@@ -85,11 +90,29 @@ object TaskStore {
 
     fun exportTaskJson(task: ClickTask): String = task.toJson().toString(2)
 
-    fun importTaskJson(context: Context, jsonText: String): ClickTask {
+    data class ImportResult(val task: ClickTask, val autoScaled: Boolean, val sourceResolution: String?)
+
+    fun importTaskJson(context: Context, jsonText: String): ClickTask =
+        importTaskJsonDetailed(context, jsonText).task
+
+    fun importTaskJsonDetailed(context: Context, jsonText: String): ImportResult {
         val parsed = ClickTask.fromJson(JSONObject(jsonText.trim()))
-        val imported = parsed.deepCopy(newId = true, newName = parsed.name.ifBlank { "导入任务" })
+        val (sw, sh) = screenSize(context)
+        var imported = parsed.deepCopy(newId = true, newName = parsed.name.ifBlank { "导入任务" })
+        var autoScaled = false
+        var srcRes: String? = null
+        if (imported.refWidth > 0 && imported.refHeight > 0 &&
+            (imported.refWidth != sw || imported.refHeight != sh)
+        ) {
+            val sameOrientation = (imported.refWidth > imported.refHeight) == (sw > sh)
+            if (sameOrientation) {
+                srcRes = "${imported.refWidth}×${imported.refHeight}"
+                imported = imported.scaledTo(sw, sh)
+                autoScaled = true
+            }
+        }
         upsertTask(context, imported)
-        return imported
+        return ImportResult(imported, autoScaled, srcRes)
     }
 
     fun loadSettings(context: Context): GlobalSettings {
@@ -130,6 +153,8 @@ object TaskStore {
             id = UUID.randomUUID().toString(),
             name = "演示：高频连点 + 区域随机",
             loopCount = 5,
+            refWidth = w,
+            refHeight = h,
             actions = mutableListOf(
                 ClickAction(
                     type = ActionType.SINGLE_CLICK,
@@ -156,6 +181,8 @@ object TaskStore {
             id = UUID.randomUUID().toString(),
             name = "演示：同时多点 + 滑动轨迹",
             loopCount = 3,
+            refWidth = w,
+            refHeight = h,
             actions = mutableListOf(
                 ClickAction(
                     type = ActionType.MULTI_TOUCH,
