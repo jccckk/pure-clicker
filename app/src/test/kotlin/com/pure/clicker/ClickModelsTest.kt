@@ -177,19 +177,19 @@ class ClickModelsTest {
         assertEquals(compactVert.innerCornerDp + compactVert.railPadDp, compactVert.outerCornerDp, 0.01f)
         assertEquals(portraitVert.innerCornerDp + portraitVert.railPadDp, portraitVert.outerCornerDp, 0.01f)
 
-        // Horizontal landscape bar (8 tools): slim 56dp height, ~99dp collapsed, ~468dp expanded (~514dp paused)
+        // Horizontal landscape bar (6 tools): slim 56dp height, ~99dp collapsed, ~378dp expanded (~424dp paused)
         assertEquals(56, horiz.estimatedHeightDp(collapsed = false, paused = false))
         assertEquals(56, horiz.estimatedHeightDp(collapsed = true, paused = false))
         val horizCollapsedW = horiz.estimatedWidthDp(collapsed = true, paused = false)
         val horizExpandedW = horiz.estimatedWidthDp(collapsed = false, paused = false)
         val horizPausedW = horiz.estimatedWidthDp(collapsed = false, paused = true)
         assertTrue("horizCollapsedW=$horizCollapsedW should be <= 110dp", horizCollapsedW <= 110)
-        assertTrue("horizExpandedW=$horizExpandedW should fit 640dp landscape width", horizExpandedW <= 480)
-        assertTrue("horizPausedW=$horizPausedW should fit 640dp landscape width", horizPausedW <= 530)
+        assertTrue("horizExpandedW=$horizExpandedW should fit 640dp landscape width", horizExpandedW <= 390)
+        assertTrue("horizPausedW=$horizPausedW should fit 640dp landscape width", horizPausedW <= 440)
 
-        // Compact vertical fallback & normal portrait rail (8 tools)
-        assertTrue(compactVert.estimatedHeightDp(collapsed = false, paused = false) <= 360)
-        assertTrue(portraitVert.estimatedHeightDp(collapsed = false, paused = false) <= 480)
+        // Compact vertical fallback & normal portrait rail (6 tools)
+        assertTrue(compactVert.estimatedHeightDp(collapsed = false, paused = false) <= 300)
+        assertTrue(portraitVert.estimatedHeightDp(collapsed = false, paused = false) <= 390)
     }
 
     @Test
@@ -372,24 +372,6 @@ class ClickModelsTest {
         )
         assertEquals(TestActivity.TrialOrientation.CURRENT, TestActivity.resolveTrialOrientation(globalOnly, 1080, 2400))
         assertFalse(TestActivity.needsOrientationFlip(TestActivity.TrialOrientation.CURRENT, 1080, 2400))
-    }
-
-    @Test
-    fun parseImportedTaskJsonRejectsBlankAndDuplicateNamesNeverStack() {
-        var threwEmpty = false
-        try {
-            com.pure.clicker.data.TaskStore.parseImportedTaskJson("   ")
-        } catch (_: IllegalArgumentException) {
-            threwEmpty = true
-        }
-        assertTrue(threwEmpty)
-
-        val firstCopy = com.pure.clicker.data.TaskStore.nextDuplicateName("连招A", setOf("连招A"))
-        assertEquals("连招A (副本)", firstCopy)
-        val secondCopy = com.pure.clicker.data.TaskStore.nextDuplicateName("连招A (副本)", setOf("连招A", "连招A (副本)"))
-        assertEquals("连招A (副本 2)", secondCopy)
-        val thirdCopy = com.pure.clicker.data.TaskStore.nextDuplicateName("连招A (副本 2)", setOf("连招A", "连招A (副本)", "连招A (副本 2)"))
-        assertEquals("连招A (副本 3)", thirdCopy)
     }
 
     @Test

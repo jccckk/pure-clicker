@@ -985,25 +985,7 @@ class OverlayController(
             }
         }
 
-        // 4. 保存 (Save current key layout in-place or save as a new named preset right inside the game)
-        val savePlanBtn = makeItem(SidebarIconType.SAVE_PLAN, "保存") {
-            if (running || paused) {
-                Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再保存方案" else "请先停止任务再保存方案", Toast.LENGTH_SHORT).show()
-            } else {
-                showSavePlanDialog()
-            }
-        }
-
-        // 5. 方案 (Quickly switch between previously saved key-layout schemes without leaving the game)
-        val switchPlanBtn = makeItem(SidebarIconType.SWITCH_PLAN, "方案") {
-            if (running || paused) {
-                Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再切换方案" else "请先停止任务再切换方案", Toast.LENGTH_SHORT).show()
-            } else {
-                showSwitchPlanDialog()
-            }
-        }
-
-        // 6. 设置 (Quick task + global settings right inside the overlay)
+        // 4. 设置 (Quick settings + scheme switcher right inside the overlay)
         val settingsBtn = makeItem(SidebarIconType.SETTINGS, "设置") {
             if (running || paused) {
                 Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再修改设置" else "请先停止任务再修改设置", Toast.LENGTH_SHORT).show()
@@ -1012,7 +994,7 @@ class OverlayController(
             }
         }
 
-        // 7. 录制 (Direct gesture recorder over current app, then auto-loads recorded task into sidebar)
+        // 5. 录制 (Direct gesture recorder over current app, then auto-loads recorded task into sidebar)
         val recordBtn = makeItem(SidebarIconType.RECORD, "录制") {
             if (running || paused) {
                 Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再开始录制" else "请先停止任务再开始录制", Toast.LENGTH_SHORT).show()
@@ -1031,7 +1013,7 @@ class OverlayController(
             }
         }
 
-        // 8. 隐藏 / 显示
+        // 6. 隐藏 / 显示
         val toggleHideBtn = makeItem(SidebarIconType.HIDE_TARGETS, "隐藏") {
             markersVisible = !markersVisible
             applyMarkerVisibility()
@@ -1039,7 +1021,7 @@ class OverlayController(
         }
         hideBtn = toggleHideBtn
 
-        // 9. 退出 (Cleanly stops execution and closes the floating bar; discards unsaved blank drafts with 0 keys)
+        // 7. 退出 (Cleanly stops execution and closes the floating bar; discards unsaved blank drafts with 0 keys)
         val exitBtn = makeItem(SidebarIconType.SAVE_EXIT, "退出") {
             onStopRequest()
             val discardedBlank = currentTask?.let { shouldDiscardBlankDraft(startedAsBlankDraft, it.actions.size) } == true
@@ -1059,12 +1041,10 @@ class OverlayController(
         }
         foldDividerView = foldDivider
 
-        middleItemButtons = listOf(addBtn, delBtn, savePlanBtn, switchPlanBtn, settingsBtn, recordBtn, toggleHideBtn, exitBtn)
-        editLockedButtons = listOf(addBtn, delBtn, savePlanBtn, switchPlanBtn, settingsBtn, recordBtn)
+        middleItemButtons = listOf(addBtn, delBtn, settingsBtn, recordBtn, toggleHideBtn, exitBtn)
+        editLockedButtons = listOf(addBtn, delBtn, settingsBtn, recordBtn)
         middleBox.addView(addBtn)
         middleBox.addView(delBtn)
-        middleBox.addView(savePlanBtn)
-        middleBox.addView(switchPlanBtn)
         middleBox.addView(settingsBtn)
         middleBox.addView(recordBtn)
         middleBox.addView(toggleHideBtn)
@@ -1365,96 +1345,6 @@ class OverlayController(
     }
 
     /**
-     * Save current on-screen key layout either by updating the current scheme or saving as a brand-new named scheme.
-     */
-    private fun showSavePlanDialog() {
-        val task = currentTask ?: return
-        if (task.actions.isEmpty()) {
-            Toast.makeText(service, "当前方案暂无键位，请先点「添加」添加键位后再保存", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
-        val (sw, sh) = TaskStore.screenSize(service)
-        val isLandscape = sw > sh
-
-        val container = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val perLoopClicks = task.actions.sumOf { it.repeatCount.coerceAtLeast(1).toLong() }
-        val loopText = if (task.loopCount == 0) "无限循环" else "循环 ${task.loopCount} 轮（共 ${perLoopClicks * task.loopCount} 次）"
-        container.addView(TextView(ctx).apply {
-            text = "当前键位：${task.actions.size} 个动作 · $loopText · 分辨率 ${sw}×${sh}"
-            textSize = if (isLandscape) 11f else 12f
-            setTextColor(0xFF38BDF8.toInt())
-            setPadding(0, 0, 0, UiKit.dp(ctx, if (isLandscape) 6 else 8))
-        })
-
-        val (rowName, etName) = UiKit.makeNumberInputRow(
-            ctx,
-            "方案名称",
-            task.name,
-            "输入键位方案名称",
-            isNumber = false,
-            compact = isLandscape
-        )
-        container.addView(rowName)
-
-        container.addView(TextView(ctx).apply {
-            text = "提示：「保存当前」将覆盖原方案；修改名称后点「另存新方案」可保留旧键位并新建一套。"
-            textSize = 11f
-            setTextColor(0xFF94A3B8.toInt())
-            setPadding(0, UiKit.dp(ctx, 6), 0, UiKit.dp(ctx, 2))
-        })
-
-        showCompactOverlayDialog(
-            title = "保存键位方案",
-            bodyContent = container,
-            positiveLabel = "保存当前",
-            onPositive = {
-                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog true
-                val newName = etName.text.toString().trim().ifEmpty { task.name }
-                task.name = newName
-                if (task.actions.isNotEmpty() || task.refWidth <= 0 || task.refHeight <= 0) {
-                    task.refWidth = sw
-                    task.refHeight = sh
-                }
-                startedAsBlankDraft = false
-                commitOverlayEdit(task)
-                TaskStore.setActiveTaskId(service, task.id)
-                Toast.makeText(service, "已保存方案「${task.name}」（${task.actions.size} 个键位）", Toast.LENGTH_SHORT).show()
-                true
-            },
-            neutralLabel = "另存新方案",
-            neutralBgColor = 0xFF0F766E.toInt(),
-            onNeutral = {
-                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog
-                val typed = etName.text.toString().trim()
-                val existingNames = TaskStore.loadTasks(service).map { it.name }.toSet()
-                val baseName = if (typed.isEmpty()) task.name else typed
-                val newName = if (typed.isEmpty() || typed == task.name || typed in existingNames) {
-                    TaskStore.nextDuplicateName(baseName, existingNames + task.name)
-                } else {
-                    typed
-                }
-                val savedCopy = task.deepCopy(newId = true, newName = newName).apply {
-                    refWidth = sw
-                    refHeight = sh
-                }
-                TaskStore.upsertTask(service, savedCopy)
-                TaskStore.setActiveTaskId(service, savedCopy.id)
-                currentTask = savedCopy
-                sessionQuickIntervalMs = null
-                isUnsavedDraft = false
-                startedAsBlankDraft = false
-                pendingExternalTask = null
-                onOverlayStateChanged()
-                Toast.makeText(service, "已另存为新方案「${savedCopy.name}」（${savedCopy.actions.size} 个键位）", Toast.LENGTH_SHORT).show()
-            },
-            negativeLabel = "取消",
-            landscapeWidthFraction = 0.54f,
-            landscapeMaxWidthDp = 460
-        )
-    }
-
-    /**
      * Quick in-overlay scheme switcher so gamers can pick any saved key-layout preset or start a blank scheme in one tap.
      */
     private fun showSwitchPlanDialog() {
@@ -1650,6 +1540,53 @@ class OverlayController(
             orientation = LinearLayout.VERTICAL
         }
 
+        // 0. Merged current scheme bar + 切换方案 button (formerly standalone 方案 button on floating bar)
+        val savedPlanCount = TaskStore.loadTasks(service).size
+        val schemeRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiKit.roundedBg(0xFF1E293B.toInt(), UiKit.dpF(ctx, 12f), strokeColor = 0x33FFFFFF, strokeWidthPx = 1)
+            setPadding(
+                UiKit.dp(ctx, 12),
+                UiKit.dp(ctx, if (isLandscape) 7 else 9),
+                UiKit.dp(ctx, 10),
+                UiKit.dp(ctx, if (isLandscape) 7 else 9)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiKit.dp(ctx, if (isLandscape) 8 else 10) }
+        }
+        val schemeInfoCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        schemeInfoCol.addView(TextView(ctx).apply {
+            text = task.name
+            textSize = if (isLandscape) 13f else 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        schemeInfoCol.addView(TextView(ctx).apply {
+            text = "当前方案 · ${task.actions.size} 个键位"
+            textSize = 11f
+            setTextColor(0xFF94A3B8.toInt())
+        })
+        val switchPlanPill = UiKit.makePillButton(
+            ctx,
+            if (savedPlanCount > 0) "切换方案 ($savedPlanCount)" else "切换方案",
+            UiKit.ACCENT_BLUE,
+            Color.WHITE,
+            11.5f,
+            10,
+            6
+        ) {}
+        schemeRow.addView(schemeInfoCol)
+        schemeRow.addView(switchPlanPill)
+        container.addView(schemeRow)
+
         val currentIntervals = task.actions.map { it.intervalMs }.distinct()
         val initialIntervalMs = sessionQuickIntervalMs
             ?: if (currentIntervals.size == 1) currentIntervals.first() else settings.defaultClickIntervalMs
@@ -1790,7 +1727,7 @@ class OverlayController(
 
         var quickDlg: Dialog? = null
         quickDlg = showCompactOverlayDialog(
-            title = "快捷设置 · ${task.name}",
+            title = "快捷设置",
             bodyContent = container,
             positiveLabel = "保存",
             onPositive = { applyQuickSettingsEdits(showSuccessToast = true) },
@@ -1822,6 +1759,17 @@ class OverlayController(
             landscapeWidthFraction = 0.56f,
             landscapeMaxWidthDp = 460
         )
+        switchPlanPill.setOnClickListener {
+            if (controlBarView == null || isShutDown) {
+                quickDlg?.dismiss()
+                return@setOnClickListener
+            }
+            if (!applyQuickSettingsEdits(showSuccessToast = false)) {
+                return@setOnClickListener
+            }
+            quickDlg?.dismiss()
+            showSwitchPlanDialog()
+        }
         quickDlg?.setOnDismissListener {
             if (activeDialog === quickDlg) activeDialog = null
             if (controlBarView != null && !isShutDown) {
@@ -3228,8 +3176,8 @@ class OverlayController(
                 w += stopResetMarginDp + btnWDp
             }
             if (!collapsed) {
-                // 8 horizontal tool buttons (添加/删除/保存/方案/设置/录制/隐藏/退出) + 1dp vertical hairline divider
-                w += firstMiddleMarginDp + btnWDp * 8 + itemMarginDp * 7 + dividerLeadDp + 1 + dividerTrailDp
+                // 6 horizontal tool buttons (添加/删除/设置/录制/隐藏/退出) + 1dp vertical hairline divider
+                w += firstMiddleMarginDp + btnWDp * 6 + itemMarginDp * 5 + dividerLeadDp + 1 + dividerTrailDp
             }
             return w
         }
@@ -3243,8 +3191,8 @@ class OverlayController(
                 h += stopResetMarginDp + btnHDp
             }
             if (!collapsed) {
-                // 8 vertical tool buttons + 1dp horizontal hairline divider with lead/trail margins
-                h += firstMiddleMarginDp + btnHDp * 8 + itemMarginDp * 7 + dividerLeadDp + 1 + dividerTrailDp
+                // 6 vertical tool buttons + 1dp horizontal hairline divider with lead/trail margins
+                h += firstMiddleMarginDp + btnHDp * 6 + itemMarginDp * 5 + dividerLeadDp + 1 + dividerTrailDp
             }
             return h
         }
@@ -3415,7 +3363,7 @@ class OverlayController(
 
         fun sidebarSpec(horizontal: Boolean, compactVertical: Boolean = false): SidebarLayoutSpec = when {
             horizontal -> {
-                // Sleek Horizontal Landscape Liquid Glass dock: 56dp tall, 99dp collapsed ([启动][> 展开]), 468dp expanded (8 tools)!
+                // Sleek Horizontal Landscape Liquid Glass dock: 56dp tall, 99dp collapsed ([启动][> 展开]), 378dp expanded (6 tools)
                 SidebarLayoutSpec(
                     horizontal = true,
                     railPadDp = 5,
@@ -3436,7 +3384,7 @@ class OverlayController(
                 )
             }
             compactVertical -> {
-                // Compact vertical fallback for short vertical/split windows (~347dp tall)
+                // Compact vertical fallback for short vertical/split windows (~281dp tall for 6 tools)
                 SidebarLayoutSpec(
                     horizontal = false,
                     railPadDp = 4,
@@ -3457,7 +3405,7 @@ class OverlayController(
                 )
             }
             else -> {
-                // Full Apple Liquid Glass portrait vertical rail (~460dp tall for 8 tools)
+                // Full Apple Liquid Glass portrait vertical rail (~372dp tall for 6 tools)
                 SidebarLayoutSpec(
                     horizontal = false,
                     railPadDp = 5,

@@ -191,7 +191,6 @@ data class ClickTask(
     var loopCount: Int = 0, // 0 = 无限循环
     var actions: MutableList<ClickAction> = mutableListOf(),
     var isRecorded: Boolean = false,
-    var scheduledAtMillis: Long = 0L,
     var updatedAtMillis: Long = System.currentTimeMillis(),
     var refWidth: Int = 0,
     var refHeight: Int = 0
@@ -200,7 +199,6 @@ data class ClickTask(
         id = if (newId) UUID.randomUUID().toString() else id,
         name = newName ?: name,
         actions = actions.map { it.deepCopy(newId = newId) }.toMutableList(),
-        scheduledAtMillis = if (newId) 0L else scheduledAtMillis,
         updatedAtMillis = if (newId) System.currentTimeMillis() else updatedAtMillis
     )
 
@@ -249,7 +247,6 @@ data class ClickTask(
         put("name", name)
         put("loopCount", loopCount)
         put("isRecorded", isRecorded)
-        put("scheduledAtMillis", scheduledAtMillis)
         put("updatedAtMillis", updatedAtMillis)
         put("refWidth", refWidth)
         put("refHeight", refHeight)
@@ -271,7 +268,6 @@ data class ClickTask(
                 loopCount = obj.optLong("loopCount", 0L).coerceIn(0L, InputBounds.MAX_LOOP_COUNT.toLong()).toInt(),
                 actions = acts,
                 isRecorded = obj.optBoolean("isRecorded", false),
-                scheduledAtMillis = obj.optLong("scheduledAtMillis", 0L),
                 updatedAtMillis = obj.optLong("updatedAtMillis", System.currentTimeMillis()),
                 refWidth = obj.optInt("refWidth", 0).coerceAtLeast(0),
                 refHeight = obj.optInt("refHeight", 0).coerceAtLeast(0)

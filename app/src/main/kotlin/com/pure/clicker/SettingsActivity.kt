@@ -2,17 +2,18 @@ package com.pure.clicker
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -53,13 +54,13 @@ class SettingsActivity : Activity() {
     private lateinit var swCountdown: Switch
 
     private lateinit var swShizuku: Switch
+    private lateinit var swA11y: Switch
     private lateinit var tvShizukuStatus: TextView
-    private lateinit var btnShizukuAuth: Button
-    private lateinit var btnShizukuGrantA11y: Button
     private lateinit var randDelayRow: LinearLayout
     private val presetChips = mutableListOf<Pair<TextView, Long>>()
 
     private var updatingShizukuSwitch = false
+    private var updatingA11ySwitch = false
     private var pendingGrantA11y = false
     private var grantingA11yInFlight = false
     private data class SettingsSnapshot(
@@ -144,7 +145,7 @@ class SettingsActivity : Activity() {
                     }
                 }
             }
-            if (::btnShizukuGrantA11y.isInitialized) {
+            if (::swA11y.isInitialized) {
                 refreshShizukuUi()
             }
         }
@@ -168,9 +169,10 @@ class SettingsActivity : Activity() {
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
                 persistShizukuEnabled(true)
                 setShizukuSwitchQuietly(true)
+                setA11ySwitchQuietly(true)
                 val deferToPendingGrant = pendingGrantA11y
                 ShizukuManager.bindUserService(this, autoGrantA11y = !deferToPendingGrant)
-                Toast.makeText(this, "Shizuku 已授权，正在自动开启无障碍与浮窗...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Shizuku 已授权，正在自动开启无障碍...", Toast.LENGTH_SHORT).show()
                 if (deferToPendingGrant && ShizukuManager.isReady()) {
                     pendingGrantA11y = false
                     runGrantPermissionsViaShizuku()
@@ -288,7 +290,7 @@ class SettingsActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         shizukuHead.addView(TextView(this).apply {
-            text = "Shizuku 底层注入"
+            text = "权限与 Shizuku 提权"
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(UiKit.IOS_TEXT_PRIMARY)
@@ -305,14 +307,14 @@ class SettingsActivity : Activity() {
         shizukuCard.addView(shizukuHead)
 
         shizukuCard.addView(TextView(this).apply {
-            text = "通过 Shizuku 以 Shell/Root 权限底层注入点击与无感穿透录制，并可一键开启无障碍与悬浮窗权限。"
+            text = "开启 Shizuku 后将自动授权并打开无障碍服务；也可单独开关无障碍服务。"
             textSize = 12f
             setTextColor(UiKit.IOS_TEXT_SECONDARY)
             setPadding(0, UiKit.dp(this@SettingsActivity, 6), 0, UiKit.dp(this@SettingsActivity, 10))
         })
 
         shizukuCard.addView(UiKit.makeIosDivider(this, insetStartDp = 0))
-        val (shizukuSwitchRow, shizukuSwitch) = makeSwitchRow("启用 Shizuku 提权模式", padH = 0)
+        val (shizukuSwitchRow, shizukuSwitch) = makeSwitchRow("启用 Shizuku", padH = 0)
         swShizuku = shizukuSwitch
         swShizuku.setOnCheckedChangeListener { _, isChecked ->
             if (updatingShizukuSwitch) return@setOnCheckedChangeListener
@@ -328,27 +330,18 @@ class SettingsActivity : Activity() {
         }
         shizukuCard.addView(shizukuSwitchRow)
 
-        val shizukuBtnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, UiKit.dp(this@SettingsActivity, 6), 0, 0)
-        }
-        btnShizukuAuth = UiKit.makePillButton(this, "Shizuku 提权授权", UiKit.IOS_BLUE, Color.WHITE, 12.5f, 10, 9) {
-            onShizukuAuthButtonClicked()
-        }.apply {
-            background = UiKit.roundedBg(UiKit.IOS_BLUE, UiKit.dpF(this@SettingsActivity, 13f))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        btnShizukuGrantA11y = UiKit.makePillButton(this, "提权开启无障碍", UiKit.IOS_BLUE_LIGHT, UiKit.IOS_BLUE, 12.5f, 10, 9) {
-            onShizukuGrantA11yClicked()
-        }.apply {
-            background = UiKit.roundedBg(UiKit.IOS_BLUE_LIGHT, UiKit.dpF(this@SettingsActivity, 13f))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = UiKit.dp(this@SettingsActivity, 8)
+        shizukuCard.addView(UiKit.makeIosDivider(this, insetStartDp = 0))
+        val (a11ySwitchRow, a11ySwitch) = makeSwitchRow("启用无障碍", padH = 0)
+        swA11y = a11ySwitch
+        swA11y.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingA11ySwitch) return@setOnCheckedChangeListener
+            if (isChecked) {
+                onEnableA11yRequested()
+            } else {
+                onDisableA11yRequested()
             }
         }
-        shizukuBtnRow.addView(btnShizukuAuth)
-        shizukuBtnRow.addView(btnShizukuGrantA11y)
-        shizukuCard.addView(shizukuBtnRow)
+        shizukuCard.addView(a11ySwitchRow)
         content.addView(shizukuCard)
 
         // Section 2: Speed Presets Card
@@ -805,97 +798,100 @@ class SettingsActivity : Activity() {
             return
         }
         if (!ShizukuManager.hasPermission()) {
+            pendingGrantA11y = true
             setShizukuSwitchQuietly(false)
             ShizukuManager.requestPermission()
             refreshShizukuUi()
-            return
-        }
-        persistShizukuEnabled(true)
-        if (ShizukuManager.isReady()) {
-            val needA11y = ClickerAccessibilityService.instance == null || !ShizukuManager.hasWriteSecureSettings(this)
-            if (needA11y) {
-                Toast.makeText(this, "已启用 Shizuku，正在自动开启无障碍与浮窗...", Toast.LENGTH_SHORT).show()
-                ShizukuManager.autoEnsureAccessibilityIfNeeded(this, force = true) { ok ->
-                    if (!isFinishing && !isDestroyed) {
-                        Toast.makeText(
-                            this,
-                            if (ok) "已通过 Shizuku 自动开启无障碍与浮窗权限" else "已启用 Shizuku（无障碍自动开启失败）",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-            } else {
-                Toast.makeText(this, "已启用 Shizuku 提权模式（${ShizukuManager.statusLabel(this)}）", Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            ShizukuManager.bindUserService(this, autoGrantA11y = true)
-            Toast.makeText(this, "正在连接 Shizuku 并自动开启无障碍...", Toast.LENGTH_SHORT).show()
-        }
-        refreshShizukuUi()
-    }
-
-    private fun onShizukuAuthButtonClicked() {
-        if (!ShizukuManager.isAvailable(this)) {
-            setShizukuSwitchQuietly(false)
-            refreshShizukuUi()
-            Toast.makeText(this, "Shizuku不可用", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (!ShizukuManager.hasPermission()) {
-            ShizukuManager.requestPermission()
             return
         }
         persistShizukuEnabled(true)
         setShizukuSwitchQuietly(true)
-        if (!ShizukuManager.isReady()) {
-            ShizukuManager.bindUserService(this, autoGrantA11y = true)
-            Toast.makeText(this, "正在连接 Shizuku 并自动开启无障碍...", Toast.LENGTH_SHORT).show()
-        } else if (ClickerAccessibilityService.instance == null || !ShizukuManager.hasWriteSecureSettings(this)) {
-            runGrantPermissionsViaShizuku()
+        setA11ySwitchQuietly(true)
+        if (ShizukuManager.isReady()) {
+            val needA11y = ClickerAccessibilityService.instance == null || !ShizukuManager.hasWriteSecureSettings(this)
+            if (needA11y) {
+                runGrantPermissionsViaShizuku()
+            } else {
+                Toast.makeText(this, "已启用 Shizuku（无障碍已就绪）", Toast.LENGTH_SHORT).show()
+            }
         } else {
-            Toast.makeText(this, "Shizuku 已提权运行（${ShizukuManager.statusLabel(this)}）", Toast.LENGTH_SHORT).show()
+            pendingGrantA11y = true
+            ShizukuManager.bindUserService(this, autoGrantA11y = false)
+            Toast.makeText(this, "正在连接 Shizuku 并自动开启无障碍...", Toast.LENGTH_SHORT).show()
         }
         refreshShizukuUi()
     }
 
-    private fun onShizukuGrantA11yClicked() {
-        if (!ShizukuManager.isAvailable(this)) {
-            setShizukuSwitchQuietly(false)
-            refreshShizukuUi()
-            Toast.makeText(this, "Shizuku不可用", Toast.LENGTH_SHORT).show()
+    private fun onEnableA11yRequested() {
+        if (ClickerAccessibilityService.instance != null) {
+            setA11ySwitchQuietly(true)
+            Toast.makeText(this, "无障碍服务已开启", Toast.LENGTH_SHORT).show()
             return
         }
-        if (!ShizukuManager.hasPermission()) {
+        if (ShizukuManager.canAutoEnableAccessibility(this)) {
+            runGrantPermissionsViaShizuku()
+            return
+        }
+        if (ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission()) {
             pendingGrantA11y = true
-            ShizukuManager.requestPermission()
+            ShizukuManager.bindUserService(this, autoGrantA11y = false)
+            Toast.makeText(this, "正在通过 Shizuku 自动开启无障碍...", Toast.LENGTH_SHORT).show()
             return
         }
-        if (!ShizukuManager.isReady()) {
-            pendingGrantA11y = true
-            persistShizukuEnabled(true)
-            setShizukuSwitchQuietly(true)
-            ShizukuManager.bindUserService(this)
-            Toast.makeText(this, "正在连接 Shizuku，连接后自动授权...", Toast.LENGTH_SHORT).show()
-            refreshShizukuUi()
+        // Without Shizuku, guide directly to system Accessibility Settings
+        setA11ySwitchQuietly(false)
+        runCatching {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            Toast.makeText(this, "请在系统无障碍列表中开启「纯净连点器」", Toast.LENGTH_LONG).show()
+        }.onFailure {
+            Toast.makeText(this, "无法打开无障碍设置，请手动前往系统设置开启", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun onDisableA11yRequested() {
+        val svc = ClickerAccessibilityService.instance
+        if (svc != null) {
+            if (swShizuku.isChecked || TaskStore.loadSettings(this).useShizukuElevation) {
+                pendingGrantA11y = false
+                persistShizukuEnabled(false)
+                ShizukuManager.unbindUserService(this)
+                setShizukuSwitchQuietly(false)
+            }
+            svc.hideOverlay()
+            svc.disableSelf()
+            setA11ySwitchQuietly(false)
+            Toast.makeText(this, "已关闭无障碍服务", Toast.LENGTH_SHORT).show()
             return
         }
-        runGrantPermissionsViaShizuku()
+        if (ClickerAccessibilityService.isEnabledInSystemSettings(this)) {
+            setA11ySwitchQuietly(true)
+            runCatching {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                Toast.makeText(this, "请在系统无障碍设置中关闭「纯净连点器」", Toast.LENGTH_LONG).show()
+            }.onFailure {
+                Toast.makeText(this, "请前往系统无障碍设置关闭服务", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            if (swShizuku.isChecked || TaskStore.loadSettings(this).useShizukuElevation) {
+                pendingGrantA11y = false
+                persistShizukuEnabled(false)
+                ShizukuManager.unbindUserService(this)
+                setShizukuSwitchQuietly(false)
+            }
+            setA11ySwitchQuietly(false)
+        }
     }
 
     private fun runGrantPermissionsViaShizuku() {
         if (grantingA11yInFlight) return
         grantingA11yInFlight = true
-        btnShizukuGrantA11y.isEnabled = false
-        btnShizukuGrantA11y.alpha = 0.55f
-        btnShizukuGrantA11y.text = "授权中..."
+        setA11ySwitchQuietly(true)
         ShizukuManager.autoEnsureAccessibilityIfNeeded(this, force = true) { ok ->
             if (isFinishing || isDestroyed) return@autoEnsureAccessibilityIfNeeded
             grantingA11yInFlight = false
-            btnShizukuGrantA11y.isEnabled = true
-            btnShizukuGrantA11y.alpha = 1f
             Toast.makeText(
                 this,
-                if (ok) "已通过 Shizuku 自动开启无障碍与悬浮窗权限" else "Shizuku 授权失败，请检查 Shizuku 运行状态",
+                if (ok) "已通过 Shizuku 自动开启无障碍服务" else "无障碍自动开启失败，请检查 Shizuku 状态",
                 Toast.LENGTH_SHORT
             ).show()
             refreshShizukuUi()
@@ -916,6 +912,13 @@ class SettingsActivity : Activity() {
         updatingShizukuSwitch = false
     }
 
+    private fun setA11ySwitchQuietly(checked: Boolean) {
+        if (!::swA11y.isInitialized) return
+        updatingA11ySwitch = true
+        swA11y.isChecked = checked
+        updatingA11ySwitch = false
+    }
+
     private fun refreshShizukuUi() {
         val state = ShizukuManager.getState(this)
         tvShizukuStatus.text = ShizukuManager.statusLabel(this)
@@ -932,22 +935,17 @@ class SettingsActivity : Activity() {
         tvShizukuStatus.setTextColor(textColor)
         tvShizukuStatus.background = UiKit.roundedBg(bgColor, UiKit.dpF(this, 99f))
 
-        btnShizukuAuth.text = when (state) {
-            ShizukuState.READY -> "已提权运行"
-            ShizukuState.AUTHORIZED_BINDING -> "连接 Shizuku 服务"
-            else -> "Shizuku 提权授权"
-        }
-        if (!grantingA11yInFlight) {
-            val a11yReady = state == ShizukuState.READY &&
-                ClickerAccessibilityService.instance != null &&
-                ShizukuManager.hasWriteSecureSettings(this)
-            btnShizukuGrantA11y.text = if (a11yReady) "无障碍已就绪" else "提权开启无障碍"
-        }
-
         val storedEnabled = TaskStore.loadSettings(this).useShizukuElevation
-        val effectiveOn = storedEnabled && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission()
-        if (swShizuku.isChecked != effectiveOn) {
-            setShizukuSwitchQuietly(effectiveOn)
+        val effectiveShizukuOn = storedEnabled && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission()
+        if (swShizuku.isChecked != effectiveShizukuOn) {
+            setShizukuSwitchQuietly(effectiveShizukuOn)
+        }
+        val a11yOn = grantingA11yInFlight ||
+            effectiveShizukuOn ||
+            ClickerAccessibilityService.instance != null ||
+            ClickerAccessibilityService.isEnabledInSystemSettings(this)
+        if (::swA11y.isInitialized && swA11y.isChecked != a11yOn) {
+            setA11ySwitchQuietly(a11yOn)
         }
     }
 

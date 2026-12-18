@@ -3,7 +3,6 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission
         android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
@@ -56,14 +55,6 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
-
-        <receiver
-            android:name=".service.AlarmReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.pure.clicker.ACTION_SCHEDULED_TASK" />
-            </intent-filter>
-        </receiver>
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

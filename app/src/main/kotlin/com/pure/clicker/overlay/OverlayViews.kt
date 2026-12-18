@@ -520,8 +520,6 @@ enum class SidebarIconType {
     STOP_SQUARE,
     ADD_POINT,
     DEL_POINT,
-    SAVE_PLAN,
-    SWITCH_PLAN,
     SETTINGS,
     RECORD,
     HIDE_TARGETS,
@@ -760,55 +758,6 @@ class SidebarIconButton(
                 // Apple SF-Symbols minus.circle (⊖)
                 canvas.drawCircle(cx, cy, 7.2f * su, strokePaint)
                 canvas.drawLine(cx - 3.3f * su, cy, cx + 3.3f * su, cy, strokePaint)
-            }
-            SidebarIconType.SAVE_PLAN -> {
-                // Minimalist Apple-style save disk icon (chamfered rounded square + top slot + bottom card)
-                val body = Path().apply {
-                    moveTo(cx - 5.2f * su, cy - 6.8f * su)
-                    lineTo(cx + 3.4f * su, cy - 6.8f * su)
-                    lineTo(cx + 6.8f * su, cy - 3.4f * su)
-                    lineTo(cx + 6.8f * su, cy + 5.2f * su)
-                    quadTo(cx + 6.8f * su, cy + 6.8f * su, cx + 5.2f * su, cy + 6.8f * su)
-                    lineTo(cx - 5.2f * su, cy + 6.8f * su)
-                    quadTo(cx - 6.8f * su, cy + 6.8f * su, cx - 6.8f * su, cy + 5.2f * su)
-                    lineTo(cx - 6.8f * su, cy - 5.2f * su)
-                    quadTo(cx - 6.8f * su, cy - 6.8f * su, cx - 5.2f * su, cy - 6.8f * su)
-                    close()
-                }
-                canvas.drawPath(body, strokePaint)
-                // Top recessed slot
-                canvas.drawRoundRect(
-                    cx - 3.2f * su, cy - 6.8f * su, cx + 2.2f * su, cy - 2.6f * su,
-                    1.0f * su, 1.0f * su, strokePaint
-                )
-                // Bottom inner card
-                canvas.drawRoundRect(
-                    cx - 3.8f * su, cy + 0.8f * su, cx + 3.8f * su, cy + 6.8f * su,
-                    1.4f * su, 1.4f * su, strokePaint
-                )
-            }
-            SidebarIconType.SWITCH_PLAN -> {
-                // Apple SF-Symbols square.stack.3d.up matching the main app's 方案 tab icon
-                val top = Path().apply {
-                    moveTo(cx, cy - 7.0f * su)
-                    lineTo(cx + 7.2f * su, cy - 3.2f * su)
-                    lineTo(cx, cy + 0.6f * su)
-                    lineTo(cx - 7.2f * su, cy - 3.2f * su)
-                    close()
-                }
-                canvas.drawPath(top, strokePaint)
-                val mid = Path().apply {
-                    moveTo(cx - 6.8f * su, cy + 0.4f * su)
-                    lineTo(cx, cy + 3.8f * su)
-                    lineTo(cx + 6.8f * su, cy + 0.4f * su)
-                }
-                canvas.drawPath(mid, strokePaint)
-                val bot = Path().apply {
-                    moveTo(cx - 6.8f * su, cy + 3.6f * su)
-                    lineTo(cx, cy + 7.0f * su)
-                    lineTo(cx + 6.8f * su, cy + 3.6f * su)
-                }
-                canvas.drawPath(bot, strokePaint)
             }
             SidebarIconType.SETTINGS -> {
                 // Apple SF-Symbols 8-tooth gearshape

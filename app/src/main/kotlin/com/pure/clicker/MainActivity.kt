@@ -4,8 +4,6 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -15,7 +13,6 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -28,7 +25,6 @@ import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -38,18 +34,12 @@ import com.pure.clicker.data.TaskStore
 import com.pure.clicker.model.ActionType
 import com.pure.clicker.model.ClickAction
 import com.pure.clicker.model.ClickTask
-import com.pure.clicker.service.AlarmReceiver
 import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.shizuku.ShizukuManager
 import com.pure.clicker.ui.AppleIconType
 import com.pure.clicker.ui.AppleIconView
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.BuildInfo
-import com.pure.clicker.util.InputBounds
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -58,7 +48,6 @@ class MainActivity : Activity() {
     private lateinit var homeTabContainer: View
     private lateinit var plansTabContainer: View
     private lateinit var plansListContainer: LinearLayout
-    private lateinit var plansCountSubtitleTv: TextView
     private var plansScrollView: ScrollView? = null
     private var lastEditorLaunchAtMs: Long = 0L
 
@@ -95,7 +84,6 @@ class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingAutoPromptRunnable: Runnable? = null
 
-    private var cachedApkSizeKb: Double? = null
     private var lastPlansRenderKey: String = ""
 
     private val serviceListener: () -> Unit = {
@@ -647,36 +635,12 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(columnWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
             setPadding(0, UiKit.dp(this@MainActivity, if (isLandscape) 2 else 6), 0, UiKit.dp(this@MainActivity, 10))
         }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleCol.addView(TextView(this).apply {
+        val titleTv = TextView(this).apply {
             text = "方案管理"
             textSize = if (isLandscape) 23f else 27f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(UiKit.IOS_TEXT_PRIMARY)
-        })
-        plansCountSubtitleTv = TextView(this).apply {
-            text = "共 0 个方案"
-            textSize = 12.5f
-            setTextColor(UiKit.IOS_TEXT_SECONDARY)
-            setPadding(0, UiKit.dp(this@MainActivity, 2), 0, 0)
-        }
-        titleCol.addView(plansCountSubtitleTv)
-
-        val importPill = TextView(this).apply {
-            text = "导入 JSON"
-            textSize = 12.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(UiKit.IOS_BLUE)
-            background = UiKit.roundedBg(UiKit.IOS_BLUE_LIGHT, UiKit.dpF(this@MainActivity, 16f))
-            setPadding(UiKit.dp(this@MainActivity, 12), UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 12), UiKit.dp(this@MainActivity, 8))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = UiKit.dp(this@MainActivity, 8)
-            }
-            UiKit.attachPressBounce(this, pressedScale = 0.92f)
-            setOnClickListener { showImportDialog() }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val addCircle = UiKit.makeIosCircleButton(
             context = this,
@@ -691,8 +655,7 @@ class MainActivity : Activity() {
             launchBlankDraftFromMain()
         }
 
-        header.addView(titleCol)
-        header.addView(importPill)
+        header.addView(titleTv)
         header.addView(addCircle)
 
         plansListContainer = LinearLayout(this).apply {
@@ -721,12 +684,7 @@ class MainActivity : Activity() {
         val svc = ClickerAccessibilityService.instance
         val overlayTaskId = if (svc?.isOverlayShowing == true) svc.currentOverlayTask?.id else null
         val activeId = overlayTaskId ?: TaskStore.getActiveTask(this)?.id
-        val apkSizeKb = cachedApkSizeKb ?: runCatching { File(applicationInfo.sourceDir).length() / 1024.0 }.getOrDefault(0.0).also {
-            cachedApkSizeKb = it
-        }
-        plansCountSubtitleTv.text = String.format(Locale.US, "共 %d 个方案 · %.0f KB · 点卡片切换，再点进编辑", tasks.size, apkSizeKb)
 
-        val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
         if (tasks.isEmpty()) {
             val emptyCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 18, padV = 28)
             emptyCard.addView(TextView(this).apply {
@@ -841,12 +799,9 @@ class MainActivity : Activity() {
                     perLoopClicks > 0L -> "循环 ${task.loopCount} 轮（共 ${perLoopClicks * task.loopCount} 次）"
                     else -> "循环 ${task.loopCount} 轮"
                 }
-                val sched = if (task.scheduledAtMillis > System.currentTimeMillis()) {
-                    " · 定时 ${timeFmt.format(Date(task.scheduledAtMillis))}"
-                } else ""
                 textCol.addView(titleLine)
                 textCol.addView(TextView(this).apply {
-                    text = "${task.actions.size} 步 · $loopLabel$sched"
+                    text = "${task.actions.size} 步 · $loopLabel"
                     textSize = 12f
                     setTextColor(UiKit.IOS_TEXT_SECONDARY)
                     setPadding(0, UiKit.dp(this@MainActivity, 2), 0, 0)
@@ -916,33 +871,13 @@ class MainActivity : Activity() {
                 btnRow.addView(pill("编辑", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
                     openTaskEditor(task.id)
                 })
-                btnRow.addView(pill("定时", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
-                    if (task.actions.isEmpty()) {
-                        Toast.makeText(this, "「${task.name}」暂无动作步骤，请先编辑添加动作后再设置定时", Toast.LENGTH_SHORT).show()
-                    } else {
-                        showScheduleDialog(task)
-                    }
-                })
-                btnRow.addView(pill("复制", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
-                    TaskStore.duplicateTask(this, task.id)
-                    refreshActivePlanCard()
-                    renderPlansList()
-                    Toast.makeText(this, "已复制方案", Toast.LENGTH_SHORT).show()
-                })
-                btnRow.addView(pill("分享", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
-                    val json = TaskStore.exportTaskJson(task)
-                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("pure_clicker_task", json))
-                    Toast.makeText(this, "方案 JSON 已复制到剪贴板", Toast.LENGTH_SHORT).show()
-                })
-                btnRow.addView(pill("删", 0xFFFFECEB.toInt(), UiKit.IOS_RED, isLast = true) {
+                btnRow.addView(pill("删除", 0xFFFFECEB.toInt(), UiKit.IOS_RED, isLast = true) {
                     val runningNote = if (isRunningThis || isPausedThis) "\n（该方案当前正在运行/暂停中，删除将自动停止并关闭浮窗）" else ""
                     val confirmDlg = AlertDialog.Builder(this)
                         .setTitle("确认删除方案")
                         .setMessage("确定要删除「${task.name}」（${task.actions.size} 个动作）吗？删除后也可通过底部撤销条恢复。$runningNote")
                         .setPositiveButton("确认删除") { _, _ ->
-                            val backup = task.deepCopy().apply { scheduledAtMillis = 0L }
-                            AlarmReceiver.cancelTask(this, task.id)
+                            val backup = task.deepCopy()
                             TaskStore.deleteTask(this, task.id)
                             val activeSvc = ClickerAccessibilityService.instance
                             if (activeSvc?.currentOverlayTask?.id == task.id) {
@@ -963,27 +898,6 @@ class MainActivity : Activity() {
             }
         }
 
-        // Utility links footer inside Plans tab
-        val utilRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, UiKit.dp(this@MainActivity, 6), 0, UiKit.dp(this@MainActivity, 6))
-        }
-        fun utilLink(text: String, onClick: () -> Unit) = TextView(this).apply {
-            this.text = text
-            textSize = 12f
-            setTextColor(UiKit.IOS_TEXT_SECONDARY)
-            setPadding(UiKit.dp(this@MainActivity, 10), UiKit.dp(this@MainActivity, 6), UiKit.dp(this@MainActivity, 10), UiKit.dp(this@MainActivity, 6))
-            setOnClickListener { onClick() }
-        }
-        utilRow.addView(utilLink("悬浮窗权限（可选）") {
-            runCatching {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            }.onFailure {
-                Toast.makeText(this, "当前系统不支持直接打开悬浮窗设置页，请在系统设置中手动开启", Toast.LENGTH_LONG).show()
-            }
-        })
-        plansListContainer.addView(utilRow)
         if (prevScrollY > 0) {
             plansScrollView?.post { plansScrollView?.scrollTo(0, prevScrollY) }
         }
@@ -1111,7 +1025,6 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        TaskStore.clearExpiredSchedules(this)
         ClickerAccessibilityService.addStateListener(serviceListener)
         val settings = TaskStore.loadSettings(this)
         val expectShizukuAutoEnable = ClickerAccessibilityService.instance == null &&
@@ -1396,134 +1309,6 @@ class MainActivity : Activity() {
             return
         }
         block(svc)
-    }
-
-    private fun showScheduleDialog(task: ClickTask) {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = UiKit.dp(this@MainActivity, 18)
-            setPadding(pad, UiKit.dp(this@MainActivity, 12), pad, UiKit.dp(this@MainActivity, 10))
-        }
-        val exactReady = AlarmReceiver.canScheduleExactAlarms(this)
-        box.addView(TextView(this).apply {
-            text = if (exactReady) {
-                "✓ 精确闹钟权限已就绪（按秒准时触发）"
-            } else {
-                "⚠ 尚未授予「闹钟和提醒」精确权限，建议先授权"
-            }
-            textSize = 12.5f
-            setTextColor(if (exactReady) UiKit.IOS_GREEN else UiKit.IOS_ORANGE)
-            setPadding(0, 0, 0, UiKit.dp(this@MainActivity, 8))
-        })
-        if (!exactReady) {
-            val grantBtn = UiKit.makePillButton(this, "去授予精确闹钟权限", UiKit.IOS_ORANGE, Color.WHITE, 12f, 12, 7) {
-                runCatching { startActivity(AlarmReceiver.buildExactAlarmSettingsIntent(this)) }
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = UiKit.dp(this@MainActivity, 10)
-                }
-            }
-            box.addView(grantBtn)
-        }
-
-        val (row, etSec) = UiKit.makeIosFormRow(this, "多少秒后自动启动", "10", "秒")
-        row.background = UiKit.roundedBg(UiKit.IOS_CARD_TINT, UiKit.dpF(this, 12f))
-        box.addView(row)
-        box.addView(TextView(this).apply {
-            text = "注：设备重启后系统会清除定时闹钟，重启后需重新设定。"
-            textSize = 11.5f
-            setTextColor(UiKit.IOS_TEXT_SECONDARY)
-            setPadding(UiKit.dp(this@MainActivity, 4), UiKit.dp(this@MainActivity, 8), 0, 0)
-        })
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("定时启动 · ${task.name}")
-            .setView(box)
-            .setPositiveButton("设置定时", null)
-            .setNeutralButton("取消定时") { _, _ ->
-                val fresh = TaskStore.getTask(this, task.id) ?: task
-                fresh.scheduledAtMillis = 0L
-                TaskStore.upsertTask(this, fresh)
-                AlarmReceiver.cancelTask(this, fresh.id)
-                if (activeTab == 1) renderPlansList()
-                Toast.makeText(this, "已取消定时任务", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("关闭", null)
-            .create()
-        showDialogWithOverlayHidden(dialog)
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val parsed = InputBounds.parseClampedLong(etSec.text.toString(), 3L, 86400L, 10L)
-            if (parsed.invalid || parsed.overflowed) {
-                Toast.makeText(this, "定时秒数超出范围（支持 3~86400 秒）", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            val sec = parsed.value
-            val triggerAt = System.currentTimeMillis() + sec * 1000L
-            val fresh = TaskStore.getTask(this, task.id) ?: task
-            fresh.scheduledAtMillis = triggerAt
-            TaskStore.upsertTask(this, fresh)
-            val usedExact = AlarmReceiver.scheduleTask(this, fresh.id, triggerAt)
-            if (activeTab == 1) renderPlansList()
-            val msg = if (usedExact) "已设定 ${sec} 秒后精确启动" else "已设定 ${sec} 秒后启动（未授精确闹钟权限，可能略有延迟）"
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            dialog.dismiss()
-        }
-    }
-
-    private fun showImportDialog() {
-        val et = EditText(this).apply {
-            hint = "粘贴分享的任务 JSON 文本"
-            minLines = 4
-            textSize = 12.5f
-            setTextColor(UiKit.IOS_TEXT_PRIMARY)
-            setHintTextColor(UiKit.IOS_TEXT_SECONDARY)
-            background = UiKit.roundedBg(UiKit.IOS_CARD_TINT, UiKit.dpF(this@MainActivity, 12f))
-            val p = UiKit.dp(this@MainActivity, 10)
-            setPadding(p, p, p, p)
-            UiKit.applyInlineImeFlags(this, singleLine = false)
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val p = UiKit.dp(this@MainActivity, 16)
-            setPadding(p, p, p, p)
-            addView(et, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        }
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("导入方案 JSON")
-            .setView(box)
-            .setPositiveButton("导入", null)
-            .setNeutralButton("粘贴剪贴板", null)
-            .setNegativeButton("取消", null)
-            .create()
-        showDialogWithOverlayHidden(dlg)
-        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-            if (clipText.isBlank()) {
-                Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show()
-            } else {
-                et.setText(clipText)
-                et.setSelection(et.text.length)
-            }
-        }
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            try {
-                val res = TaskStore.importTaskJsonDetailed(this, et.text.toString())
-                TaskStore.setActiveTaskId(this, res.task.id)
-                refreshActivePlanCard()
-                if (activeTab == 1) renderPlansList()
-                val msg = if (res.autoScaled) {
-                    val (sw, sh) = TaskStore.screenSize(this)
-                    "已导入「${res.task.name}」（已从 ${res.sourceResolution} 按比例适配至 ${sw}×${sh}）"
-                } else {
-                    "已导入「${res.task.name}」"
-                }
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                dlg.dismiss()
-            } catch (e: Exception) {
-                Toast.makeText(this, "JSON 格式无效：${e.message}", Toast.LENGTH_SHORT).show()
-            }
-        }
     }
 
     private fun showDialogWithOverlayHidden(dialog: AlertDialog) {
