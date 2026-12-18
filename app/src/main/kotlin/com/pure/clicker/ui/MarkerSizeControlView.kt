@@ -151,7 +151,7 @@ class MarkerSizeControlView(
 
     private fun refreshVisuals() {
         valueBadgeTv.text = "${currentSizeDp} dp"
-        previewView.setPreviewSizeDp(currentSizeDp, compact)
+        previewView.setPreviewSizeDp(currentSizeDp)
         sliderView.setValueDp(currentSizeDp)
 
         val muted = if (darkMode) 0xFF94A3B8.toInt() else UiKit.IOS_TEXT_SECONDARY
@@ -191,7 +191,7 @@ class MarkerSizeControlView(
             color = if (darkMode) Color.WHITE else 0xFF0F172A.toInt()
         }
 
-        fun setPreviewSizeDp(dpVal: Int, compact: Boolean) {
+        fun setPreviewSizeDp(dpVal: Int) {
             sizeDp = dpVal.coerceIn(MIN_SIZE_DP, MAX_SIZE_DP)
             // Exact 1:1 physical dp diameter matching the real floating TargetPointView on screen
             scaleFactor = 1.0f
@@ -275,9 +275,7 @@ class MarkerSizeControlView(
             val left = padX()
             val right = (width - padX()).coerceAtLeast(left + 1f)
             val frac = ((x - left) / (right - left)).coerceIn(0f, 1f)
-            var next = MIN_SIZE_DP + (frac * (MAX_SIZE_DP - MIN_SIZE_DP)).roundToInt()
-            // Gentle tactile detent at default (44dp)
-            if (abs(next - DEFAULT_SIZE_DP) <= 1) next = DEFAULT_SIZE_DP
+            val next = MIN_SIZE_DP + (frac * (MAX_SIZE_DP - MIN_SIZE_DP)).roundToInt()
             if (next != valueDp) {
                 valueDp = next
                 invalidate()

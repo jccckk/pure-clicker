@@ -95,6 +95,67 @@ data class ClickAction(
     }
 
     companion object {
+        /**
+         * Single factory used by both floating overlay and TaskEditorActivity so newly created
+         * steps always share identical defaults, coordinates, and timing rules.
+         */
+        fun createDefault(
+            type: ActionType,
+            settings: GlobalSettings,
+            cx: Float,
+            cy: Float,
+            screenW: Int,
+            screenH: Int
+        ): ClickAction {
+            val sw = screenW.coerceAtLeast(320).toFloat()
+            val sh = screenH.coerceAtLeast(320).toFloat()
+            return when (type) {
+                ActionType.SINGLE_CLICK -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    pressDurationMs = settings.defaultPressDurationMs,
+                    intervalMs = settings.defaultClickIntervalMs
+                )
+                ActionType.DOUBLE_CLICK -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    pressDurationMs = settings.defaultPressDurationMs,
+                    intervalMs = settings.defaultClickIntervalMs.coerceAtLeast(120L)
+                )
+                ActionType.LONG_PRESS -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    pressDurationMs = settings.defaultLongPressMs,
+                    intervalMs = settings.defaultClickIntervalMs
+                )
+                ActionType.AREA_CLICK -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    areaWidth = 220f, areaHeight = 220f,
+                    pressDurationMs = settings.defaultPressDurationMs,
+                    intervalMs = settings.defaultClickIntervalMs
+                )
+                ActionType.MULTI_TOUCH -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    multiPoints = mutableListOf(
+                        Point2D((cx - 110f).coerceAtLeast(80f), cy),
+                        Point2D((cx + 110f).coerceAtMost((sw - 80f).coerceAtLeast(80f)), cy)
+                    ),
+                    pressDurationMs = settings.defaultPressDurationMs,
+                    intervalMs = settings.defaultClickIntervalMs
+                )
+                ActionType.SWIPE -> ClickAction(
+                    type = type,
+                    x = cx,
+                    y = (cy + 110f).coerceAtMost((sh - 90f).coerceAtLeast(120f)),
+                    endX = cx,
+                    endY = (cy - 110f).coerceAtLeast(120f),
+                    pressDurationMs = settings.defaultSwipeDurationMs,
+                    intervalMs = settings.defaultClickIntervalMs
+                )
+                ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> ClickAction(
+                    type = type, x = cx, y = cy,
+                    intervalMs = settings.defaultClickIntervalMs.coerceAtLeast(200L)
+                )
+            }
+        }
+
         fun fromJson(obj: JSONObject): ClickAction {
             val pts = mutableListOf<Point2D>()
             val arr = obj.optJSONArray("multiPoints")

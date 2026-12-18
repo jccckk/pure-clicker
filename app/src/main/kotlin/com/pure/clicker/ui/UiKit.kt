@@ -30,18 +30,14 @@ import android.widget.Switch
 import android.widget.TextView
 
 object UiKit {
-    const val BG_PRIMARY = 0xFF0F172A.toInt()
-    const val BG_CARD = 0xFF1E293B.toInt()
     const val BG_SURFACE = 0xFF283548.toInt()
     const val BORDER = 0xFF334155.toInt()
     const val TEXT_PRIMARY = 0xFFF8FAFC.toInt()
     const val TEXT_SECONDARY = 0xFFB0BDD1.toInt()
     const val ACCENT_BLUE = 0xFF3B82F6.toInt()
-    const val ACCENT_CYAN = 0xFF06B6D4.toInt()
     const val ACCENT_GREEN = 0xFF22C55E.toInt()
     const val ACCENT_AMBER = 0xFFF59E0B.toInt()
     const val ACCENT_RED = 0xFFEF4444.toInt()
-    const val ACCENT_PURPLE = 0xFFA855F7.toInt()
 
     // Apple iOS Light Design Tokens (High-Contrast Retina Crispness)
     const val IOS_BG = 0xFFF2F5FA.toInt()
@@ -333,13 +329,6 @@ object UiKit {
         }
     }
 
-    fun makeCard(context: Context, padDp: Int = 14): LinearLayout = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        background = roundedBg(BG_CARD, dpF(context, 14f), dp(context, 1), BORDER)
-        val p = dp(context, padDp)
-        setPadding(p, p, p, p)
-    }
-
     fun makePillButton(
         context: Context,
         label: String,
@@ -466,17 +455,6 @@ object UiKit {
         val b = (Color.blue(from) + ((Color.blue(to) - Color.blue(from)) * t)).toInt().coerceIn(0, 255)
         return Color.argb(a, r, g, b)
     }
-
-    fun makeChip(context: Context, label: String, bgColor: Int, textColor: Int = Color.WHITE): TextView =
-        TextView(context).apply {
-            text = label
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(textColor)
-            gravity = Gravity.CENTER
-            background = roundedBg(bgColor, dpF(context, 99f))
-            setPadding(dp(context, 9), dp(context, 3), dp(context, 9), dp(context, 3))
-        }
 
     /**
      * Prevents Android IME from entering fullscreen extract mode in landscape orientation.

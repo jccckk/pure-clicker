@@ -27,7 +27,7 @@ enum class ShizukuState {
 object ShizukuManager {
     private const val TAG = "PureClickerShizuku"
     private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
-    private const val USER_SERVICE_VERSION = 3
+    private const val USER_SERVICE_VERSION = 4
     const val REQ_CODE_PERMISSION = 10086
 
     @Volatile
@@ -49,6 +49,7 @@ object ShizukuManager {
     private var lastAutoGrantMs = 0L
 
     private val listeners = mutableSetOf<() -> Unit>()
+    private val pendingGrantCallbacks = mutableListOf<(Boolean) -> Unit>()
     private val grantExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var registeredShizukuCallbacks = false
@@ -67,6 +68,7 @@ object ShizukuManager {
         remoteService = null
         elevatedUid = -1
         binding = false
+        flushPendingGrantCallbacks(false)
         notifyListeners()
     }
 
@@ -80,15 +82,17 @@ object ShizukuManager {
                 Log.i(TAG, "ShizukuClickUserService connected, elevatedUid=$elevatedUid")
 
                 val ctx = appContext
-                val shouldAutoGrant = autoGrantOnNextConnect ||
+                val hasPendingCbs = synchronized(pendingGrantCallbacks) { pendingGrantCallbacks.isNotEmpty() }
+                val shouldAutoGrant = autoGrantOnNextConnect || hasPendingCbs ||
                     (ctx != null && TaskStore.loadSettings(ctx).useShizukuElevation && ClickerAccessibilityService.instance == null)
                 autoGrantOnNextConnect = false
                 if (ctx != null && shouldAutoGrant) {
-                    autoEnsureAccessibilityIfNeeded(ctx)
+                    autoEnsureAccessibilityIfNeeded(ctx, force = hasPendingCbs)
                 }
             } else {
                 remoteService = null
                 elevatedUid = -1
+                flushPendingGrantCallbacks(false)
             }
             notifyListeners()
         }
@@ -230,12 +234,14 @@ object ShizukuManager {
         } catch (t: Throwable) {
             binding = false
             Log.e(TAG, "bindUserService failed: ${t.message}")
+            flushPendingGrantCallbacks(false)
             notifyListeners()
         }
     }
 
     fun unbindUserService(context: Context) {
         autoGrantOnNextConnect = false
+        flushPendingGrantCallbacks(false)
         val args = Shizuku.UserServiceArgs(
             ComponentName(context.packageName, ShizukuClickUserService::class.java.name)
         )
@@ -258,6 +264,11 @@ object ShizukuManager {
             Log.w(TAG, "Shizuku injectTap failed: ${t.message}")
             false
         }
+    }
+
+    fun abortActiveGesture() {
+        val svc = remoteService ?: return
+        runCatching { svc.abortActiveGesture() }
     }
 
     fun injectSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
@@ -315,6 +326,18 @@ object ShizukuManager {
         runCatching { svc.stopTouchRecording() }
     }
 
+    private fun flushPendingGrantCallbacks(ok: Boolean) {
+        val snapshot = synchronized(pendingGrantCallbacks) {
+            if (pendingGrantCallbacks.isEmpty()) return
+            pendingGrantCallbacks.toList().also { pendingGrantCallbacks.clear() }
+        }
+        mainHandler.post {
+            for (cb in snapshot) {
+                runCatching { cb(ok) }
+            }
+        }
+    }
+
     /**
      * Automatically enables ClickerAccessibilityService on a background thread whenever
      * Shizuku or WRITE_SECURE_SETTINGS is available and the service is not currently connected.
@@ -326,14 +349,16 @@ object ShizukuManager {
     ) {
         val appCtx = context.applicationContext
         appContext = appCtx
-
-        if (ClickerAccessibilityService.instance != null && !force) {
-            onResult?.let { cb -> mainHandler.post { cb(true) } }
+        if (onResult != null) {
+            synchronized(pendingGrantCallbacks) { pendingGrantCallbacks.add(onResult) }
+        }
+        if (!force && ClickerAccessibilityService.instance != null && hasWriteSecureSettings(appCtx)) {
+            flushPendingGrantCallbacks(true)
             return
         }
-
         val now = SystemClock.elapsedRealtime()
         if (!force && now - lastAutoGrantMs < 2500L) {
+            flushPendingGrantCallbacks(ClickerAccessibilityService.instance != null)
             return
         }
 
@@ -342,7 +367,7 @@ object ShizukuManager {
             grantExecutor.execute {
                 val ok = grantPermissionsAndEnableA11y(appCtx)
                 Log.i(TAG, "Auto-enable accessibility via Shizuku UserService result=$ok")
-                onResult?.let { cb -> mainHandler.post { cb(ok) } }
+                flushPendingGrantCallbacks(ok)
             }
             return
         }
@@ -352,7 +377,7 @@ object ShizukuManager {
             grantExecutor.execute {
                 val ok = enableAccessibilityViaSecureSettings(appCtx, forceRebind = ClickerAccessibilityService.instance == null)
                 Log.i(TAG, "Auto-enable accessibility via WRITE_SECURE_SETTINGS result=$ok")
-                onResult?.let { cb -> mainHandler.post { cb(ok) } }
+                flushPendingGrantCallbacks(ok)
             }
             // Also bind Shizuku in background if permitted so privileged click injection is ready
             if (hasPermission()) {
@@ -362,11 +387,12 @@ object ShizukuManager {
         }
 
         if (hasPermission()) {
+            // Pending onResult callback stays queued and will be flushed when onServiceConnected runs (or fails)
             bindUserService(appCtx, autoGrantA11y = true)
             return
         }
 
-        onResult?.let { cb -> mainHandler.post { cb(false) } }
+        flushPendingGrantCallbacks(false)
     }
 
     fun grantPermissionsAndEnableA11y(context: Context): Boolean {

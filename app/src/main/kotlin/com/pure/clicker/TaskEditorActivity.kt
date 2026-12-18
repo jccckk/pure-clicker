@@ -54,6 +54,7 @@ class TaskEditorActivity : Activity() {
     private var backCallback: Any? = null
     private var overlayHiddenByEditor: Boolean = false
     private var launchingTrialRun: Boolean = false
+    private var activeDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,6 +70,7 @@ class TaskEditorActivity : Activity() {
         if (restoredTask != null) {
             task = restoredTask
             isNewTask = savedInstanceState.getBoolean(STATE_IS_NEW_TASK, false)
+            overlayHiddenByEditor = savedInstanceState.getBoolean(STATE_OVERLAY_HIDDEN, false)
             initialSnapshot = savedInstanceState.getString(STATE_INITIAL_SNAPSHOT)
                 ?: buildContentSnapshot(task.name, task.loopCount.toString(), task.actions)
         } else {
@@ -207,10 +209,14 @@ class TaskEditorActivity : Activity() {
         fun refreshLoopUnitLabel() {
             val s = etLoop.text.toString().trim()
             val v = s.toIntOrNull()
-            tvLoopUnit.text = if (s == "0" || s.isEmpty()) "无限" else "轮"
-            tvLoopUnit.setTextColor(if (s == "0" || s.isEmpty()) UiKit.IOS_BLUE else UiKit.IOS_TEXT_SECONDARY)
+            tvLoopUnit.text = when {
+                s == "0" -> "无限"
+                s.isEmpty() -> "待填"
+                else -> "轮"
+            }
+            tvLoopUnit.setTextColor(if (s == "0") UiKit.IOS_BLUE else UiKit.IOS_TEXT_SECONDARY)
             for ((presetVal, chipTv) in loopPresetViews) {
-                val active = (v == presetVal) || (presetVal == 0 && s.isEmpty())
+                val active = (v != null && v == presetVal)
                 chipTv.setTextColor(if (active) Color.WHITE else UiKit.IOS_TEXT_SECONDARY)
                 chipTv.background = UiKit.roundedBg(
                     if (active) UiKit.IOS_BLUE else UiKit.IOS_CARD_TINT,
@@ -489,6 +495,7 @@ class TaskEditorActivity : Activity() {
         if (::etLoop.isInitialized) outState.putString(STATE_LOOP_TEXT, etLoop.text.toString())
         outState.putString(STATE_INITIAL_SNAPSHOT, initialSnapshot)
         outState.putBoolean(STATE_IS_NEW_TASK, isNewTask)
+        outState.putBoolean(STATE_OVERLAY_HIDDEN, overlayHiddenByEditor)
     }
 
     override fun onResume() {
@@ -511,6 +518,8 @@ class TaskEditorActivity : Activity() {
     }
 
     override fun onDestroy() {
+        runCatching { activeDialog?.dismiss() }
+        activeDialog = null
         if (overlayHiddenByEditor && !launchingTrialRun && !isChangingConfigurations) {
             ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
             overlayHiddenByEditor = false
@@ -548,7 +557,8 @@ class TaskEditorActivity : Activity() {
             finish()
             return
         }
-        AlertDialog.Builder(this)
+        activeDialog?.dismiss()
+        activeDialog = AlertDialog.Builder(this)
             .setTitle("有未保存的改动")
             .setMessage("当前方案草稿尚未保存，直接离开将丢失本次修改。")
             .setPositiveButton("保存并退出") { _, _ ->
@@ -795,26 +805,17 @@ class TaskEditorActivity : Activity() {
     private fun showAddStepDialog() {
         val settings = TaskStore.loadSettings(this)
         val (sw, sh) = TaskStore.screenSize(this)
-        val cx = sw * 0.5f
-        val cy = sh * 0.55f
+        val coordW = if (task.refWidth > 0) task.refWidth else sw
+        val coordH = if (task.refHeight > 0) task.refHeight else sh
+        val cx = coordW * 0.5f
+        val cy = coordH * 0.55f
         val labels = ActionType.entries.map { if (it == ActionType.AREA_CLICK) "区域随机点击" else it.label }.toTypedArray()
-        AlertDialog.Builder(this)
+        activeDialog?.dismiss()
+        activeDialog = AlertDialog.Builder(this)
             .setTitle("选择要添加的动作类型")
             .setItems(labels) { _, which ->
                 val type = ActionType.entries[which]
-                val action = when (type) {
-                    ActionType.SINGLE_CLICK -> ClickAction(type = type, x = cx, y = cy, pressDurationMs = settings.defaultPressDurationMs, intervalMs = settings.defaultClickIntervalMs)
-                    ActionType.DOUBLE_CLICK -> ClickAction(type = type, x = cx, y = cy, pressDurationMs = settings.defaultPressDurationMs, intervalMs = settings.defaultClickIntervalMs.coerceAtLeast(120L))
-                    ActionType.LONG_PRESS -> ClickAction(type = type, x = cx, y = cy, pressDurationMs = settings.defaultLongPressMs, intervalMs = settings.defaultClickIntervalMs)
-                    ActionType.AREA_CLICK -> ClickAction(type = type, x = cx, y = cy, areaWidth = 240f, areaHeight = 200f, pressDurationMs = settings.defaultPressDurationMs, intervalMs = settings.defaultClickIntervalMs)
-                    ActionType.MULTI_TOUCH -> ClickAction(
-                        type = type, x = cx, y = cy,
-                        multiPoints = mutableListOf(Point2D(cx - 120f, cy), Point2D(cx + 120f, cy)),
-                        pressDurationMs = settings.defaultPressDurationMs, intervalMs = settings.defaultClickIntervalMs
-                    )
-                    ActionType.SWIPE -> ClickAction(type = type, x = cx - 150f, y = cy, endX = cx + 150f, endY = cy - 120f, pressDurationMs = settings.defaultSwipeDurationMs, intervalMs = settings.defaultClickIntervalMs)
-                    ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> ClickAction(type = type, intervalMs = 300L)
-                }
+                val action = ClickAction.createDefault(type, settings, cx, cy, coordW, coordH)
                 task.actions.add(action)
                 renderSteps()
             }
@@ -824,14 +825,19 @@ class TaskEditorActivity : Activity() {
 
     private fun showStepEditDialog(idx: Int, action: ClickAction) {
         val (sw, sh) = TaskStore.screenSize(this)
+        // Always validate coordinates against the scheme's own reference dimensions so landscape schemes
+        // can be edited cleanly while holding the phone in portrait (and vice versa).
+        val coordW = if (task.refWidth > 0) task.refWidth else sw
+        val coordH = if (task.refHeight > 0) task.refHeight else sh
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = UiKit.dp(this@TaskEditorActivity, 14)
             setPadding(p, UiKit.dp(this@TaskEditorActivity, 8), p, UiKit.dp(this@TaskEditorActivity, 8))
         }
         if (action.type.needsMarker) {
+            val orientTag = if (coordW > coordH) "横屏基准" else "竖屏基准"
             box.addView(TextView(this).apply {
-                text = "当前屏幕有效坐标范围：X 0~$sw px，Y 0~$sh px"
+                text = "方案有效坐标范围（$orientTag）：X 0~$coordW px，Y 0~$coordH px"
                 textSize = 12f
                 setTextColor(UiKit.IOS_BLUE)
                 setPadding(UiKit.dp(this@TaskEditorActivity, 6), 0, 0, UiKit.dp(this@TaskEditorActivity, 8))
@@ -853,20 +859,20 @@ class TaskEditorActivity : Activity() {
         var etX: EditText? = null
         var etY: EditText? = null
         if (action.type.needsMarker && action.type != ActionType.MULTI_TOUCH) {
-            etX = addField("坐标 X (0~$sw)", action.x.toInt().toString(), first = firstRow); firstRow = false
-            etY = addField("坐标 Y (0~$sh)", action.y.toInt().toString(), first = false)
+            etX = addField("坐标 X (0~$coordW)", action.x.toInt().toString(), first = firstRow); firstRow = false
+            etY = addField("坐标 Y (0~$coordH)", action.y.toInt().toString(), first = false)
         }
         var etEndX: EditText? = null
         var etEndY: EditText? = null
         if (action.type == ActionType.SWIPE) {
-            etEndX = addField("终点 X (0~$sw)", action.endX.toInt().toString(), first = firstRow); firstRow = false
-            etEndY = addField("终点 Y (0~$sh)", action.endY.toInt().toString(), first = false)
+            etEndX = addField("终点 X (0~$coordW)", action.endX.toInt().toString(), first = firstRow); firstRow = false
+            etEndY = addField("终点 Y (0~$coordH)", action.endY.toInt().toString(), first = false)
         }
         var etW: EditText? = null
         var etH: EditText? = null
         if (action.type == ActionType.AREA_CLICK) {
-            etW = addField("区域宽度 (60~1000)", action.areaWidth.toInt().toString(), first = firstRow); firstRow = false
-            etH = addField("区域高度 (60~1000)", action.areaHeight.toInt().toString(), first = false)
+            etW = addField("区域宽度 (${InputBounds.MIN_AREA_PX}~${InputBounds.MAX_AREA_PX})", action.areaWidth.toInt().toString(), first = firstRow); firstRow = false
+            etH = addField("区域高度 (${InputBounds.MIN_AREA_PX}~${InputBounds.MAX_AREA_PX})", action.areaHeight.toInt().toString(), first = false)
         }
         var multiFingerCount = action.multiPoints.size.coerceIn(2, com.pure.clicker.overlay.OverlayController.MAX_MULTI_TOUCH_FINGERS)
         if (action.type == ActionType.MULTI_TOUCH) {
@@ -917,6 +923,7 @@ class TaskEditorActivity : Activity() {
         box.addView(card)
 
         val scroll = ScrollView(this).apply { addView(box) }
+        activeDialog?.dismiss()
         val dialog = AlertDialog.Builder(this)
             .setTitle("步骤 #${idx + 1} · ${action.type.label}")
             .setView(scroll)
@@ -929,28 +936,29 @@ class TaskEditorActivity : Activity() {
             }
             .setNegativeButton("取消", null)
             .create()
+        activeDialog = dialog
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (action.type.needsMarker && action.type != ActionType.MULTI_TOUCH) {
                 val nx = etX?.text?.toString()?.toFloatOrNull()
                 val ny = etY?.text?.toString()?.toFloatOrNull()
-                if (nx == null || nx < 0f || nx > sw.toFloat()) {
-                    Toast.makeText(this, "坐标 X 超出当前屏幕范围（有效 0~$sw）", Toast.LENGTH_SHORT).show()
+                if (nx == null || nx < 0f || nx > coordW.toFloat()) {
+                    Toast.makeText(this, "坐标 X 超出方案基准范围（有效 0~$coordW）", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                if (ny == null || ny < 0f || ny > sh.toFloat()) {
-                    Toast.makeText(this, "坐标 Y 超出当前屏幕范围（有效 0~$sh）", Toast.LENGTH_SHORT).show()
+                if (ny == null || ny < 0f || ny > coordH.toFloat()) {
+                    Toast.makeText(this, "坐标 Y 超出方案基准范围（有效 0~$coordH）", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 if (action.type == ActionType.SWIPE) {
                     val nex = etEndX?.text?.toString()?.toFloatOrNull()
                     val ney = etEndY?.text?.toString()?.toFloatOrNull()
-                    if (nex == null || nex < 0f || nex > sw.toFloat()) {
-                        Toast.makeText(this, "终点 X 超出当前屏幕范围（有效 0~$sw）", Toast.LENGTH_SHORT).show()
+                    if (nex == null || nex < 0f || nex > coordW.toFloat()) {
+                        Toast.makeText(this, "终点 X 超出方案基准范围（有效 0~$coordW）", Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
-                    if (ney == null || ney < 0f || ney > sh.toFloat()) {
-                        Toast.makeText(this, "终点 Y 超出当前屏幕范围（有效 0~$sh）", Toast.LENGTH_SHORT).show()
+                    if (ney == null || ney < 0f || ney > coordH.toFloat()) {
+                        Toast.makeText(this, "终点 Y 超出方案基准范围（有效 0~$coordH）", Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     action.endX = nex
@@ -970,12 +978,37 @@ class TaskEditorActivity : Activity() {
                 return@setOnClickListener
             }
             val intParsed = InputBounds.parseClampedLong(etInt.text.toString(), InputBounds.MIN_INTERVAL_MS, InputBounds.MAX_INTERVAL_MS, action.intervalMs)
-            val pressParsed = etPress?.let { InputBounds.parseClampedLong(it.text.toString(), 15L, 60000L, action.pressDurationMs) }
+            if (intParsed.invalid || intParsed.overflowed) {
+                Toast.makeText(this, "间隔时间超出范围（支持 ${InputBounds.MIN_INTERVAL_MS}~${InputBounds.MAX_INTERVAL_MS} ms）", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val (minPress, maxPress) = InputBounds.pressRangeFor(action.type)
+            val pressParsed = etPress?.let { InputBounds.parseClampedLong(it.text.toString(), minPress, maxPress, action.pressDurationMs) }
+            if (pressParsed != null && (pressParsed.invalid || pressParsed.overflowed)) {
+                Toast.makeText(this, "按下/滑动时长超出范围（支持 $minPress~$maxPress ms）", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             val delayParsed = InputBounds.parseClampedLong(etDelay.text.toString(), 0L, InputBounds.MAX_DELAY_MS, action.delayBeforeMs)
-            etW?.text?.toString()?.toFloatOrNull()?.let { action.areaWidth = it.coerceIn(60f, 1000f) }
-            etH?.text?.toString()?.toFloatOrNull()?.let { action.areaHeight = it.coerceIn(60f, 1000f) }
+            if (delayParsed.invalid || delayParsed.overflowed) {
+                Toast.makeText(this, "步骤前延迟超出范围（支持 0~${InputBounds.MAX_DELAY_MS} ms）", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (action.type == ActionType.AREA_CLICK) {
+                val wParsed = InputBounds.parseClampedInt(etW?.text?.toString().orEmpty(), InputBounds.MIN_AREA_PX, InputBounds.MAX_AREA_PX, action.areaWidth.toInt())
+                if (wParsed.invalid || wParsed.overflowed) {
+                    Toast.makeText(this, "区域宽度超出范围（支持 ${InputBounds.MIN_AREA_PX}~${InputBounds.MAX_AREA_PX} px）", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val hParsed = InputBounds.parseClampedInt(etH?.text?.toString().orEmpty(), InputBounds.MIN_AREA_PX, InputBounds.MAX_AREA_PX, action.areaHeight.toInt())
+                if (hParsed.invalid || hParsed.overflowed) {
+                    Toast.makeText(this, "区域高度超出范围（支持 ${InputBounds.MIN_AREA_PX}~${InputBounds.MAX_AREA_PX} px）", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                action.areaWidth = wParsed.value.toFloat()
+                action.areaHeight = hParsed.value.toFloat()
+            }
             if (action.type == ActionType.MULTI_TOUCH) {
-                com.pure.clicker.overlay.OverlayController.adjustMultiTouchFingerCount(action, multiFingerCount, sw, sh)
+                com.pure.clicker.overlay.OverlayController.adjustMultiTouchFingerCount(action, multiFingerCount, coordW, coordH)
             }
             action.repeatCount = repParsed.value
             action.intervalMs = intParsed.value
@@ -1026,5 +1059,6 @@ class TaskEditorActivity : Activity() {
         private const val STATE_LOOP_TEXT = "state_loop_text"
         private const val STATE_INITIAL_SNAPSHOT = "state_initial_snapshot"
         private const val STATE_IS_NEW_TASK = "state_is_new_task"
+        private const val STATE_OVERLAY_HIDDEN = "state_overlay_hidden"
     }
 }

@@ -33,7 +33,11 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
     @Volatile
     private var injectMethod: Method? = null
 
-    private var initAttempted = false
+    @Volatile
+    private var lastInitAttemptMs = 0L
+
+    @Volatile
+    private var abortSeq = 0L
 
     @Volatile
     private var recordingActive = false
@@ -50,11 +54,27 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
 
     override fun getUid(): Int = Process.myUid()
 
+    override fun abortActiveGesture() {
+        abortSeq++
+    }
+
+    private fun sleepInterruptibly(durationMs: Long, startSeq: Long): Boolean {
+        if (durationMs <= 0L) return abortSeq == startSeq
+        val deadline = SystemClock.elapsedRealtime() + durationMs
+        while (abortSeq == startSeq) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) return true
+            SystemClock.sleep(remaining.coerceAtMost(20L))
+        }
+        return false
+    }
+
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
     private fun ensureInputManager(): Boolean {
         if (inputManagerObj != null && injectMethod != null) return true
-        if (initAttempted) return false
-        initAttempted = true
+        val now = SystemClock.elapsedRealtime()
+        if (lastInitAttemptMs > 0L && now - lastInitAttemptMs < 3000L) return false
+        lastInitAttemptMs = now
         return try {
             // Try IInputManager via ServiceManager.getService("input")
             val smClass = Class.forName("android.os.ServiceManager")
@@ -112,6 +132,7 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
 
     override fun injectTap(x: Float, y: Float, durationMs: Long): Boolean {
         val dur = durationMs.coerceIn(10L, 60000L)
+        val seq = abortSeq
         if (ensureInputManager()) {
             val downTime = SystemClock.uptimeMillis()
             val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
@@ -120,7 +141,7 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
             val ok1 = injectEvent(down)
             down.recycle()
             if (ok1) {
-                if (dur > 0L) SystemClock.sleep(dur)
+                if (dur > 0L) sleepInterruptibly(dur, seq)
                 val upTime = SystemClock.uptimeMillis()
                 val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0).apply {
                     source = InputDevice.SOURCE_TOUCHSCREEN
@@ -130,6 +151,7 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
                 if (ok2) return true
             }
         }
+        if (abortSeq != seq) return false
         // Shell fallback
         val ix = x.toInt()
         val iy = y.toInt()
@@ -142,6 +164,7 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
 
     override fun injectSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
         val dur = durationMs.coerceIn(50L, 10000L)
+        val seq = abortSeq
         if (ensureInputManager()) {
             val downTime = SystemClock.uptimeMillis()
             val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x1, y1, 0).apply {
@@ -152,18 +175,20 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
             if (okDown) {
                 val steps = (dur / 12L).toInt().coerceIn(5, 80)
                 val stepSleep = (dur / steps).coerceAtLeast(5L)
+                var lastX = x1
+                var lastY = y1
                 for (i in 1..steps) {
-                    SystemClock.sleep(stepSleep)
+                    if (!sleepInterruptibly(stepSleep, seq)) break
                     val f = i.toFloat() / steps.toFloat()
-                    val cx = x1 + (x2 - x1) * f
-                    val cy = y1 + (y2 - y1) * f
-                    val mv = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, cx, cy, 0).apply {
+                    lastX = x1 + (x2 - x1) * f
+                    lastY = y1 + (y2 - y1) * f
+                    val mv = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, lastX, lastY, 0).apply {
                         source = InputDevice.SOURCE_TOUCHSCREEN
                     }
                     injectEvent(mv)
                     mv.recycle()
                 }
-                val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x2, y2, 0).apply {
+                val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, lastX, lastY, 0).apply {
                     source = InputDevice.SOURCE_TOUCHSCREEN
                 }
                 val okUp = injectEvent(up)
@@ -171,6 +196,7 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
                 if (okUp) return true
             }
         }
+        if (abortSeq != seq) return false
         return runShell(
             "input", "swipe",
             x1.toInt().toString(), y1.toInt().toString(),
@@ -186,6 +212,7 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
 
         val count = xs.size.coerceAtMost(10)
         val dur = durationMs.coerceIn(15L, 60000L)
+        val seq = abortSeq
         val downTime = SystemClock.uptimeMillis()
         val props = Array(count) { i ->
             MotionEvent.PointerProperties().apply {
@@ -202,7 +229,25 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
             }
         }
 
-        // Press pointers 0..count-1
+        fun releasePointers(activeCount: Int) {
+            for (i in (activeCount - 1) downTo 0) {
+                val action = if (i == 0) {
+                    MotionEvent.ACTION_UP
+                } else {
+                    MotionEvent.ACTION_POINTER_UP or (i shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                }
+                val ev = MotionEvent.obtain(
+                    downTime, SystemClock.uptimeMillis(), action,
+                    i + 1, props.copyOf(i + 1), coords.copyOf(i + 1),
+                    0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0
+                )
+                injectEvent(ev)
+                ev.recycle()
+            }
+        }
+
+        // Press pointers 0..count-1; roll back any already-pressed fingers on failure to prevent ghost touches
+        var pressed = 0
         for (i in 0 until count) {
             val action = if (i == 0) {
                 MotionEvent.ACTION_DOWN
@@ -216,26 +261,15 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
             )
             val ok = injectEvent(ev)
             ev.recycle()
-            if (!ok) return false
-        }
-
-        SystemClock.sleep(dur)
-
-        // Release pointers count-1..0
-        for (i in count - 1 downTo 0) {
-            val action = if (i == 0) {
-                MotionEvent.ACTION_UP
-            } else {
-                MotionEvent.ACTION_POINTER_UP or (i shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+            if (!ok) {
+                if (pressed > 0) releasePointers(pressed)
+                return false
             }
-            val ev = MotionEvent.obtain(
-                downTime, SystemClock.uptimeMillis(), action,
-                i + 1, props.copyOf(i + 1), coords.copyOf(i + 1),
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0
-            )
-            injectEvent(ev)
-            ev.recycle()
+            pressed = i + 1
         }
+
+        sleepInterruptibly(dur, seq)
+        releasePointers(pressed)
         return true
     }
 
@@ -404,7 +438,7 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
                             val rawLine = reader.readLine() ?: break
                             val line = rawLine.trim()
                             if (line.isEmpty()) continue
-                            val parts = line.split(Regex("\\s+"))
+                            val parts = line.split(WHITESPACE_REGEX)
                             if (parts.size < 3) continue
                             val type = parts[0]
                             val code = parts[1]
@@ -583,5 +617,6 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
     companion object {
         private const val TAG = "ShizukuClickUserSvc"
         private const val INJECT_MODE_ASYNC = 0
+        private val WHITESPACE_REGEX = Regex("\\s+")
     }
 }

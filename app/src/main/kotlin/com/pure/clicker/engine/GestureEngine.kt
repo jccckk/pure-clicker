@@ -109,6 +109,7 @@ class GestureEngine(
         state = EngineState.PAUSED
         generation++
         handler.removeCallbacksAndMessages(null)
+        ShizukuManager.abortActiveGesture()
         if (runStartElapsedMs > 0L) {
             accumulatedRunMs += (SystemClock.elapsedRealtime() - runStartElapsedMs).coerceAtLeast(0L)
             runStartElapsedMs = 0L
@@ -173,6 +174,7 @@ class GestureEngine(
         state = EngineState.IDLE
         generation++
         handler.removeCallbacksAndMessages(null)
+        ShizukuManager.abortActiveGesture()
         activeTask = null
         accumulatedRunMs = 0L
         runStartElapsedMs = 0L

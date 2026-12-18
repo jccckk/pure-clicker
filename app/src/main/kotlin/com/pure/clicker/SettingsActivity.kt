@@ -71,6 +71,15 @@ class SettingsActivity : Activity() {
     private var lastSyncedMarkerSizeDp = MarkerSizeControlView.DEFAULT_SIZE_DP
     private var initialSnapshot = ""
     private var backCallback: Any? = null
+    private var activeDialog: AlertDialog? = null
+
+    private fun updateInitialSnapshotMarkerSize(newSizeDp: Int) {
+        val parts = initialSnapshot.split("|").toMutableList()
+        if (parts.size > 8) {
+            parts[8] = newSizeDp.toString()
+            initialSnapshot = parts.joinToString("|")
+        }
+    }
 
     private val overlaySyncListener: () -> Unit = {
         runOnUiThread {
@@ -81,7 +90,7 @@ class SettingsActivity : Activity() {
                     lastSyncedMarkerSizeDp = latestDp
                     if (markerSizeControl.currentSizeDp != latestDp) {
                         markerSizeControl.setSizeDp(latestDp, notify = false)
-                        initialSnapshot = buildCurrentSnapshot()
+                        updateInitialSnapshotMarkerSize(latestDp)
                     }
                 }
             }
@@ -595,7 +604,8 @@ class SettingsActivity : Activity() {
             finish()
             return
         }
-        AlertDialog.Builder(this)
+        activeDialog?.dismiss()
+        activeDialog = AlertDialog.Builder(this)
             .setTitle("有未保存的设置")
             .setMessage("当前设置更改尚未保存，直接离开将放弃本次修改。")
             .setPositiveButton("保存并退出") { _, _ -> saveSettingsAndFinish() }
@@ -750,7 +760,7 @@ class SettingsActivity : Activity() {
             if (latestDp != lastSyncedMarkerSizeDp) {
                 lastSyncedMarkerSizeDp = latestDp
                 markerSizeControl.setSizeDp(latestDp, notify = false)
-                initialSnapshot = buildCurrentSnapshot()
+                updateInitialSnapshotMarkerSize(latestDp)
             }
         }
         refreshShizukuUi()
@@ -762,6 +772,8 @@ class SettingsActivity : Activity() {
     }
 
     override fun onDestroy() {
+        runCatching { activeDialog?.dismiss() }
+        activeDialog = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (backCallback as? OnBackInvokedCallback)?.let {
                 runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }

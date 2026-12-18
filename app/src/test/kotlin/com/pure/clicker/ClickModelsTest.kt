@@ -597,4 +597,37 @@ class ClickModelsTest {
         assertNotEquals(0, pausedAppOverlay.flags and flagNotTouchable)
         assertEquals(0.45f, pausedAppOverlay.alpha, 0.001f)
     }
+
+    @Test
+    fun unifiedActionFactoryAndPressBoundsMatchAcrossAllTypes() {
+        val settings = GlobalSettings(
+            defaultClickIntervalMs = 60L,
+            defaultPressDurationMs = 35L,
+            defaultLongPressMs = 950L,
+            defaultSwipeDurationMs = 380L
+        )
+        val click = ClickAction.createDefault(ActionType.SINGLE_CLICK, settings, 800f, 450f, 1600, 900)
+        assertEquals(35L, click.pressDurationMs)
+        assertEquals(60L, click.intervalMs)
+
+        val longPress = ClickAction.createDefault(ActionType.LONG_PRESS, settings, 800f, 450f, 1600, 900)
+        assertEquals(950L, longPress.pressDurationMs)
+        assertEquals(60L, longPress.intervalMs)
+
+        val swipe = ClickAction.createDefault(ActionType.SWIPE, settings, 800f, 450f, 1600, 900)
+        assertEquals(380L, swipe.pressDurationMs)
+        assertEquals(60L, swipe.intervalMs)
+        assertTrue(swipe.endY < swipe.y)
+
+        val area = ClickAction.createDefault(ActionType.AREA_CLICK, settings, 800f, 450f, 1600, 900)
+        assertEquals(220f, area.areaWidth, 0.01f)
+        assertEquals(220f, area.areaHeight, 0.01f)
+
+        val multi = ClickAction.createDefault(ActionType.MULTI_TOUCH, settings, 800f, 450f, 1600, 900)
+        assertEquals(2, multi.multiPoints.size)
+
+        assertEquals(InputBounds.MIN_PRESS_MS to InputBounds.MAX_PRESS_MS, InputBounds.pressRangeFor(ActionType.SINGLE_CLICK))
+        assertEquals(InputBounds.MIN_LONG_PRESS_MS to InputBounds.MAX_LONG_PRESS_MS, InputBounds.pressRangeFor(ActionType.LONG_PRESS))
+        assertEquals(InputBounds.MIN_SWIPE_MS to InputBounds.MAX_SWIPE_MS, InputBounds.pressRangeFor(ActionType.SWIPE))
+    }
 }

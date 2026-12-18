@@ -11,4 +11,5 @@ interface IShizukuClickService {
     boolean startTouchRecording() = 7;
     String drainRecordedGestures() = 8;
     void stopTouchRecording() = 9;
+    oneway void abortActiveGesture() = 10;
 }

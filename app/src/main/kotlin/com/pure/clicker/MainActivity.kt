@@ -95,11 +95,21 @@ class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingAutoPromptRunnable: Runnable? = null
 
+    private var cachedApkSizeKb: Double? = null
+    private var lastPlansRenderKey: String = ""
+
     private val serviceListener: () -> Unit = {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             refreshActivePlanCard()
-            if (activeTab == 1) renderPlansList()
+            if (activeTab == 1) {
+                val svc = ClickerAccessibilityService.instance
+                val renderKey = "${svc?.isOverlayShowing}|${svc?.currentOverlayTask?.id}|${svc?.isTaskRunning}|${svc?.isTaskPaused}|${svc?.isRecording}"
+                if (renderKey != lastPlansRenderKey) {
+                    lastPlansRenderKey = renderKey
+                    renderPlansList()
+                }
+            }
             syncAccessibilityState(allowAutoDialog = false)
         }
     }
@@ -711,7 +721,9 @@ class MainActivity : Activity() {
         val svc = ClickerAccessibilityService.instance
         val overlayTaskId = if (svc?.isOverlayShowing == true) svc.currentOverlayTask?.id else null
         val activeId = overlayTaskId ?: TaskStore.getActiveTask(this)?.id
-        val apkSizeKb = runCatching { File(applicationInfo.sourceDir).length() / 1024.0 }.getOrDefault(0.0)
+        val apkSizeKb = cachedApkSizeKb ?: runCatching { File(applicationInfo.sourceDir).length() / 1024.0 }.getOrDefault(0.0).also {
+            cachedApkSizeKb = it
+        }
         plansCountSubtitleTv.text = String.format(Locale.US, "共 %d 个方案 · %.0f KB · 点卡片切换，再点进编辑", tasks.size, apkSizeKb)
 
         val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -965,10 +977,12 @@ class MainActivity : Activity() {
             setOnClickListener { onClick() }
         }
         utilRow.addView(utilLink("悬浮窗权限（可选）") {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            runCatching {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            }.onFailure {
+                Toast.makeText(this, "当前系统不支持直接打开悬浮窗设置页，请在系统设置中手动开启", Toast.LENGTH_LONG).show()
+            }
         })
-        utilRow.addView(TextView(this).apply { text = "·"; setTextColor(UiKit.IOS_TEXT_TERTIARY) })
-        utilRow.addView(utilLink("关于与构建指纹") { BuildInfo.showAboutDialog(this) })
         plansListContainer.addView(utilRow)
         if (prevScrollY > 0) {
             plansScrollView?.post { plansScrollView?.scrollTo(0, prevScrollY) }
@@ -1097,6 +1111,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        TaskStore.clearExpiredSchedules(this)
         ClickerAccessibilityService.addStateListener(serviceListener)
         val settings = TaskStore.loadSettings(this)
         val expectShizukuAutoEnable = ClickerAccessibilityService.instance == null &&
@@ -1285,7 +1300,11 @@ class MainActivity : Activity() {
     }
 
     private fun openAccessibilitySettings() {
-        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        runCatching {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }.onFailure {
+            Toast.makeText(this, "无法直接跳转无障碍设置，请在系统设置中手动开启「纯净连点器」", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun refreshActivePlanCard() {
@@ -1410,15 +1429,22 @@ class MainActivity : Activity() {
         val (row, etSec) = UiKit.makeIosFormRow(this, "多少秒后自动启动", "10", "秒")
         row.background = UiKit.roundedBg(UiKit.IOS_CARD_TINT, UiKit.dpF(this, 12f))
         box.addView(row)
+        box.addView(TextView(this).apply {
+            text = "注：设备重启后系统会清除定时闹钟，重启后需重新设定。"
+            textSize = 11.5f
+            setTextColor(UiKit.IOS_TEXT_SECONDARY)
+            setPadding(UiKit.dp(this@MainActivity, 4), UiKit.dp(this@MainActivity, 8), 0, 0)
+        })
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("定时启动 · ${task.name}")
             .setView(box)
             .setPositiveButton("设置定时", null)
             .setNeutralButton("取消定时") { _, _ ->
-                task.scheduledAtMillis = 0L
-                TaskStore.upsertTask(this, task)
-                AlarmReceiver.cancelTask(this, task.id)
+                val fresh = TaskStore.getTask(this, task.id) ?: task
+                fresh.scheduledAtMillis = 0L
+                TaskStore.upsertTask(this, fresh)
+                AlarmReceiver.cancelTask(this, fresh.id)
                 if (activeTab == 1) renderPlansList()
                 Toast.makeText(this, "已取消定时任务", Toast.LENGTH_SHORT).show()
             }
@@ -1433,9 +1459,10 @@ class MainActivity : Activity() {
             }
             val sec = parsed.value
             val triggerAt = System.currentTimeMillis() + sec * 1000L
-            task.scheduledAtMillis = triggerAt
-            TaskStore.upsertTask(this, task)
-            val usedExact = AlarmReceiver.scheduleTask(this, task.id, triggerAt)
+            val fresh = TaskStore.getTask(this, task.id) ?: task
+            fresh.scheduledAtMillis = triggerAt
+            TaskStore.upsertTask(this, fresh)
+            val usedExact = AlarmReceiver.scheduleTask(this, fresh.id, triggerAt)
             if (activeTab == 1) renderPlansList()
             val msg = if (usedExact) "已设定 ${sec} 秒后精确启动" else "已设定 ${sec} 秒后启动（未授精确闹钟权限，可能略有延迟）"
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -1664,6 +1691,13 @@ class MainActivity : Activity() {
                     start()
                 }
             }
+        }
+
+        override fun onDetachedFromWindow() {
+            morphAnim?.cancel()
+            rippleAnim?.cancel()
+            animate().cancel()
+            super.onDetachedFromWindow()
         }
 
         override fun onDraw(canvas: Canvas) {

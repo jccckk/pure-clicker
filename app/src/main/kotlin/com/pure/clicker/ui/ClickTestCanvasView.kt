@@ -61,7 +61,7 @@ class ClickTestCanvasView(
 
     private val tpsDecayRunnable = object : Runnable {
         override fun run() {
-            val now = System.currentTimeMillis()
+            val now = android.os.SystemClock.uptimeMillis()
             while (recentTimestamps.isNotEmpty() && now - recentTimestamps.first() > TPS_WINDOW_MS) {
                 recentTimestamps.removeFirst()
             }
@@ -150,7 +150,7 @@ class ClickTestCanvasView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.uptimeMillis()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (event.x < 0f || event.x > width || event.y < 0f || event.y > height) {
@@ -294,7 +294,7 @@ class ClickTestCanvasView(
             return
         }
 
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.uptimeMillis()
         var animating = false
         val orbR = UiKit.dpF(context, 16f)
 

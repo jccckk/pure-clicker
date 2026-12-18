@@ -57,7 +57,7 @@ app/src/
 │   │       └── BuildInfo.kt                # 构建指纹与版本信息展示
 │   └── res/                                # 矢量启动图标、主题与无障碍配置
 └── test/kotlin/com/pure/clicker/
-    └── ClickModelsTest.kt                  # 23 项核心逻辑单元测试
+    └── ClickModelsTest.kt                  # 24 项核心逻辑单元测试
 scripts/
 └── smoke_test_adb.ps1                      # 模拟器/真机端到端冒烟测试脚本（校验 NOT_TOUCHABLE、画布实收计数与单点即停）
 .github/workflows/
@@ -87,10 +87,9 @@ keyPassword=your_key_password
 
 ## 当前版本
 
-- **最新版本**：**v1.0.35**（`versionCode = 36`）
-  - 根治未提前打开浮窗时直接启动连点导致标点未提交 `FLAG_NOT_TOUCHABLE` 吃光点击的时序 Bug（`showTask(startInRunningMode = true)` 创建即穿透 + `safeUpdate()` 附着前自动挂起并在 `onViewAttachedToWindow` 瞬间补刷）
-  - 修复高频点击期间测试页底栏 `⏹` / `⏸` 与浮窗停止键偶发首击点空（`dispatchTouchEvent` 按下/副指即刻响应 + `ACTION_CANCEL` 防漏停）
-  - 补齐 MIT [LICENSE](./LICENSE)、GitHub Actions CI（[ci.yml](./.github/workflows/ci.yml)）与端到端 ADB 冒烟校验脚本（[smoke_test_adb.ps1](./scripts/smoke_test_adb.ps1)）
+- **最新版本**：**v1.0.36**（`versionCode = 37`）
+  - 浮窗「快捷设置」极简瘦身为 3 项核心控件（循环轮数 / 点击间隔 + 快捷档位 / 坐标点大小实时调节），其余参数统一在 App「设置」管理
+  - 全面稳定性大扫除：修复竖屏无法编辑横屏方案、统一动作工厂与参数校验口径、修复 `TestActivity` 触摸拦截重叠与事件配对、修复 Shizuku 多指幽灵手指回滚/可打断等待/授权回调丢失与录制竞态、修复定时触发浮窗隐身、设置页脏状态同步丢失与多处弹窗/动画/异形屏偏移问题，并清理死代码
 - 完整历史版本变更请参阅 [CHANGELOG.md](./CHANGELOG.md)。
 
 ## 开源协议

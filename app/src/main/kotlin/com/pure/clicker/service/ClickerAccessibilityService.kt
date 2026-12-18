@@ -32,6 +32,8 @@ class ClickerAccessibilityService : AccessibilityService() {
     private val keyHandler = Handler(Looper.getMainLooper())
     private var volDownDownAtMs = 0L
     private var volDownStopTriggered = false
+    @Volatile
+    private var cachedVolDownStop = true
     private val volDownStopRunnable = Runnable {
         if (isTaskRunning || isTaskPaused) {
             triggerVolumeDownEmergencyStop()
@@ -92,7 +94,9 @@ class ClickerAccessibilityService : AccessibilityService() {
             }
         )
         ShizukuManager.ensureCallbacksRegistered(this)
-        if (TaskStore.loadSettings(this).useShizukuElevation && ShizukuManager.hasPermission()) {
+        val initialSettings = TaskStore.loadSettings(this)
+        cachedVolDownStop = initialSettings.volumeDownLongPressStop
+        if (initialSettings.useShizukuElevation && ShizukuManager.hasPermission()) {
             ShizukuManager.bindUserService(this)
         }
         Log.i(TAG, "ClickerAccessibilityService connected")
@@ -105,8 +109,14 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         if (event == null || event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
-        if (!isTaskRunning && !isTaskPaused && !volDownStopTriggered) return false
-        if (!volDownStopTriggered && !TaskStore.loadSettings(this).volumeDownLongPressStop) return false
+        if (!isTaskRunning && !isTaskPaused && !volDownStopTriggered) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                keyHandler.removeCallbacks(volDownStopRunnable)
+                volDownDownAtMs = 0L
+            }
+            return false
+        }
+        if (!volDownStopTriggered && !cachedVolDownStop) return false
 
         val eventDurationMs = (event.eventTime - event.downTime).coerceAtLeast(0L)
         Log.d(TAG, "onKeyEvent VOL_DOWN action=${event.action} repeat=${event.repeatCount} dur=${eventDurationMs}ms isLong=${event.isLongPress}")
@@ -165,6 +175,7 @@ class ClickerAccessibilityService : AccessibilityService() {
     }
 
     fun onSettingsUpdated(settings: GlobalSettings) {
+        cachedVolDownStop = settings.volumeDownLongPressStop
         if (::overlayController.isInitialized) {
             overlayController.onSettingsUpdated(settings)
         }
@@ -339,7 +350,8 @@ class ClickerAccessibilityService : AccessibilityService() {
                 return
             }
         } else {
-            overlayController.syncTaskTimestamp(effective.updatedAtMillis)
+            // Always restore visibility when starting (e.g. scheduled alarm firing while editor/dialog hid the overlay)
+            overlayController.setTemporarilyHidden(false)
         }
         keyHandler.removeCallbacks(volDownStopRunnable)
         volDownStopTriggered = false
@@ -352,6 +364,7 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     fun pauseTask() {
         keyHandler.removeCallbacks(volDownStopRunnable)
+        volDownDownAtMs = 0L
         if (::engine.isInitialized && engine.isRunning) {
             engine.pause()
         }
@@ -381,6 +394,7 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     fun stopTask() {
         keyHandler.removeCallbacks(volDownStopRunnable)
+        volDownDownAtMs = 0L
         if (::engine.isInitialized) engine.stop()
         if (::overlayController.isInitialized) {
             overlayController.setMarkersRunningMode(false, false)

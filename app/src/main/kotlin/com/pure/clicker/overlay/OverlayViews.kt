@@ -223,6 +223,9 @@ class SwipeLinesOverlayView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
 
+    private val arrowPath = Path()
+    private val screenLoc = IntArray(2)
+
     fun updateSegments(list: List<SwipeSegment>) {
         segments = list
         invalidate()
@@ -230,27 +233,34 @@ class SwipeLinesOverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (segments.isEmpty()) return
+        getLocationOnScreen(screenLoc)
+        val ox = screenLoc[0].toFloat()
+        val oy = screenLoc[1].toFloat()
+        val headLen = UiKit.dpF(context, 13.5f)
         for (seg in segments) {
+            val sx1 = seg.x1 - ox
+            val sy1 = seg.y1 - oy
+            val sx2 = seg.x2 - ox
+            val sy2 = seg.y2 - oy
             linePaint.color = seg.color
             arrowPaint.color = seg.color
-            canvas.drawLine(seg.x1, seg.y1, seg.x2, seg.y2, lineCasingPaint)
-            canvas.drawLine(seg.x1, seg.y1, seg.x2, seg.y2, linePaint)
+            canvas.drawLine(sx1, sy1, sx2, sy2, lineCasingPaint)
+            canvas.drawLine(sx1, sy1, sx2, sy2, linePaint)
 
-            val angle = atan2((seg.y2 - seg.y1).toDouble(), (seg.x2 - seg.x1).toDouble())
-            val headLen = UiKit.dpF(context, 13.5f)
-            val path = Path().apply {
-                moveTo(seg.x2, seg.y2)
-                lineTo(
-                    (seg.x2 - headLen * cos(angle - 0.45)).toFloat(),
-                    (seg.y2 - headLen * sin(angle - 0.45)).toFloat()
-                )
-                lineTo(
-                    (seg.x2 - headLen * cos(angle + 0.45)).toFloat(),
-                    (seg.y2 - headLen * sin(angle + 0.45)).toFloat()
-                )
-                close()
-            }
-            canvas.drawPath(path, arrowPaint)
+            val angle = atan2((sy2 - sy1).toDouble(), (sx2 - sx1).toDouble())
+            arrowPath.reset()
+            arrowPath.moveTo(sx2, sy2)
+            arrowPath.lineTo(
+                (sx2 - headLen * cos(angle - 0.45)).toFloat(),
+                (sy2 - headLen * sin(angle - 0.45)).toFloat()
+            )
+            arrowPath.lineTo(
+                (sx2 - headLen * cos(angle + 0.45)).toFloat(),
+                (sy2 - headLen * sin(angle + 0.45)).toFloat()
+            )
+            arrowPath.close()
+            canvas.drawPath(arrowPath, arrowPaint)
         }
     }
 }
@@ -263,6 +273,7 @@ class TouchIndicatorOverlayView(context: Context) : View(context) {
     private data class Flash(val points: List<Point2D>, val swipeEnd: Point2D?, val createdAt: Long)
 
     private val flashes = mutableListOf<Flash>()
+    private val screenLoc = IntArray(2)
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
@@ -276,7 +287,7 @@ class TouchIndicatorOverlayView(context: Context) : View(context) {
     }
 
     fun addFlash(points: List<Point2D>, swipeEnd: Point2D?) {
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.uptimeMillis()
         flashes.add(Flash(points, swipeEnd, now))
         if (flashes.size > 20) flashes.removeAt(0)
         invalidate()
@@ -284,9 +295,13 @@ class TouchIndicatorOverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.uptimeMillis()
         val lifeMs = 300L
         flashes.removeAll { now - it.createdAt > lifeMs }
+        if (flashes.isEmpty()) return
+        getLocationOnScreen(screenLoc)
+        val ox = screenLoc[0].toFloat()
+        val oy = screenLoc[1].toFloat()
         for (f in flashes) {
             val progress = ((now - f.createdAt).toFloat() / lifeMs).coerceIn(0f, 1f)
             val alpha = ((1f - progress) * 230).toInt().coerceIn(0, 255)
@@ -297,13 +312,13 @@ class TouchIndicatorOverlayView(context: Context) : View(context) {
             val rDot = UiKit.dpF(context, 7f)
             val rRing = UiKit.dpF(context, 9f + progress * 18f)
             for (pt in f.points) {
-                canvas.drawCircle(pt.x, pt.y, rDot, dotPaint)
-                canvas.drawCircle(pt.x, pt.y, rRing, ringPaint)
+                canvas.drawCircle(pt.x - ox, pt.y - oy, rDot, dotPaint)
+                canvas.drawCircle(pt.x - ox, pt.y - oy, rRing, ringPaint)
             }
             if (f.swipeEnd != null && f.points.isNotEmpty()) {
                 val s = f.points.first()
-                canvas.drawLine(s.x, s.y, f.swipeEnd.x, f.swipeEnd.y, linePaint)
-                canvas.drawCircle(f.swipeEnd.x, f.swipeEnd.y, rDot, dotPaint)
+                canvas.drawLine(s.x - ox, s.y - oy, f.swipeEnd.x - ox, f.swipeEnd.y - oy, linePaint)
+                canvas.drawCircle(f.swipeEnd.x - ox, f.swipeEnd.y - oy, rDot, dotPaint)
             }
         }
         if (flashes.isNotEmpty()) {
@@ -321,12 +336,12 @@ class GestureCaptureCanvasView(
     private val onGestureRecorded: (startX: Float, startY: Float, endX: Float, endY: Float, durationMs: Long, delaySinceLastMs: Long) -> Unit
 ) : View(context) {
 
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var downX = 0f
     private var downY = 0f
     private var currX = 0f
     private var currY = 0f
     private var downTime = 0L
-    private var lastUpTime = 0L
     private var active = false
 
     private val trail = mutableListOf<Pair<Point2D, Point2D?>>()
@@ -340,27 +355,21 @@ class GestureCaptureCanvasView(
             trailEndTimes.removeAt(trailEndTimes.lastIndex)
         }
         if (trailEndTimes.isNotEmpty()) {
-            // Re-anchor remaining last step's end timestamp to now so re-recording doesn't bake in undo UI time
-            val now = System.currentTimeMillis()
-            trailEndTimes[trailEndTimes.lastIndex] = now
-            lastUpTime = now
-        } else {
-            lastUpTime = 0L
+            // Re-anchor remaining last step's end timestamp to monotonic now so re-recording doesn't bake in undo UI time
+            trailEndTimes[trailEndTimes.lastIndex] = android.os.SystemClock.uptimeMillis()
         }
         invalidate()
     }
 
     fun advanceLastEndTime(deltaMs: Long) {
         if (deltaMs <= 0L || trailEndTimes.isEmpty()) return
-        val updated = trailEndTimes[trailEndTimes.lastIndex] + deltaMs
-        trailEndTimes[trailEndTimes.lastIndex] = updated
-        lastUpTime = updated
+        trailEndTimes[trailEndTimes.lastIndex] = trailEndTimes[trailEndTimes.lastIndex] + deltaMs
     }
 
     fun clearAll() {
         trail.clear()
         trailEndTimes.clear()
-        lastUpTime = 0L
+        activePointerId = MotionEvent.INVALID_POINTER_ID
         active = false
         invalidate()
     }
@@ -390,23 +399,40 @@ class GestureCaptureCanvasView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                activePointerId = event.getPointerId(0)
                 downX = event.rawX
                 downY = event.rawY
                 currX = downX
                 currY = downY
-                downTime = System.currentTimeMillis()
+                downTime = android.os.SystemClock.uptimeMillis()
                 active = true
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                currX = event.rawX
-                currY = event.rawY
+                if (!active || activePointerId == MotionEvent.INVALID_POINTER_ID) return true
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx < 0) return true
+                getLocationOnScreen(screenLoc)
+                currX = if (idx == 0) event.rawX else event.getX(idx) + screenLoc[0]
+                currY = if (idx == 0) event.rawY else event.getY(idx) + screenLoc[1]
                 invalidate()
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                // If the primary tracked finger lifts while a second finger is still resting, finalize the tracked stroke cleanly
+                if (active && event.getPointerId(event.actionIndex) == activePointerId) {
+                    val idx = event.actionIndex
+                    getLocationOnScreen(screenLoc)
+                    val endX = if (idx == 0) event.rawX else event.getX(idx) + screenLoc[0]
+                    val endY = if (idx == 0) event.rawY else event.getY(idx) + screenLoc[1]
+                    finalizeRecordedStroke(endX, endY)
+                }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 // Never record cancelled system gestures (e.g. edge back swipe or status bar pull)
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 if (active) {
                     active = false
                     invalidate()
@@ -414,22 +440,29 @@ class GestureCaptureCanvasView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                if (!active) return true
-                active = false
-                val upTime = System.currentTimeMillis()
-                val duration = (upTime - downTime).coerceAtLeast(25L)
-                val delay = if (trailEndTimes.isEmpty()) 0L else (downTime - trailEndTimes.last()).coerceIn(0L, 10000L)
-                trailEndTimes.add(upTime)
-                lastUpTime = upTime
-                val dist = hypot((event.rawX - downX).toDouble(), (event.rawY - downY).toDouble())
-                val endPt = if (dist >= 25.0) Point2D(event.rawX, event.rawY) else null
-                trail.add(Point2D(downX, downY) to endPt)
-                onGestureRecorded(downX, downY, event.rawX, event.rawY, duration, delay)
-                invalidate()
+                if (!active) {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    return true
+                }
+                finalizeRecordedStroke(event.rawX, event.rawY)
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun finalizeRecordedStroke(endX: Float, endY: Float) {
+        active = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        val upTime = android.os.SystemClock.uptimeMillis()
+        val duration = (upTime - downTime).coerceAtLeast(25L)
+        val delay = if (trailEndTimes.isEmpty()) 0L else (downTime - trailEndTimes.last()).coerceIn(0L, 10000L)
+        trailEndTimes.add(upTime)
+        val dist = hypot((endX - downX).toDouble(), (endY - downY).toDouble())
+        val endPt = if (dist >= 25.0) Point2D(endX, endY) else null
+        trail.add(Point2D(downX, downY) to endPt)
+        onGestureRecorded(downX, downY, endX, endY, duration, delay)
+        invalidate()
     }
 
     private val screenLoc = IntArray(2)

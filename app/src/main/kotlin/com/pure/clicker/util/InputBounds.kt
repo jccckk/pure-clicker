@@ -29,12 +29,20 @@ object InputBounds {
     const val MAX_LONG_PRESS_MS = 60_000L
     const val MIN_SWIPE_MS = 50L
     const val MAX_SWIPE_MS = 10_000L
+    const val MIN_AREA_PX = 60
+    const val MAX_AREA_PX = 1_000
     const val MIN_OFFSET_PX = 0
     const val MAX_OFFSET_PX = 100
     const val MIN_RANDOM_DELAY_MS = 0
     const val MAX_RANDOM_DELAY_MS = 1_000
     const val MAX_DELAY_MS = 3_600_000L
     const val MAX_RUN_SECONDS = 86_400
+
+    fun pressRangeFor(type: com.pure.clicker.model.ActionType): Pair<Long, Long> = when (type) {
+        com.pure.clicker.model.ActionType.LONG_PRESS -> MIN_LONG_PRESS_MS to MAX_LONG_PRESS_MS
+        com.pure.clicker.model.ActionType.SWIPE -> MIN_SWIPE_MS to MAX_SWIPE_MS
+        else -> MIN_PRESS_MS to MAX_PRESS_MS
+    }
 
     fun parseClampedInt(raw: String, min: Int, max: Int, fallback: Int): ParsedInt {
         val s = raw.trim()

@@ -53,7 +53,10 @@ class TestActivity : Activity() {
 
     private var latestCanvasCount = 0
     private var wasEngineActive = false
-    private var lastFastCapsuleDispatchMs = 0L
+    private var lastFastStopMs = 0L
+    private var lastFastPauseMs = 0L
+    private var interceptedPointerId = MotionEvent.INVALID_POINTER_ID
+    private var activeDialog: AlertDialog? = null
     private var pendingOverlayTaskId: String? = null
     private var pendingAutoStartAfterOrient: Boolean = false
     private var trialOverlayConsumed: Boolean = false
@@ -344,26 +347,47 @@ class TestActivity : Activity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         val action = ev.actionMasked
+        if (interceptedPointerId != MotionEvent.INVALID_POINTER_ID) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    if (ev.pointerCount == 1 && ev.getPointerId(0) == interceptedPointerId) return true
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (ev.getPointerId(ev.actionIndex) == interceptedPointerId) {
+                        interceptedPointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val idx = ev.findPointerIndex(interceptedPointerId)
+                    interceptedPointerId = MotionEvent.INVALID_POINTER_ID
+                    if (idx >= 0) return true
+                }
+            }
+        }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             val svc = ClickerAccessibilityService.instance
             if (svc != null && svc.isTaskRunning && ::stopCircle.isInitialized && ::playPauseCircle.isInitialized) {
                 val idx = ev.actionIndex
                 val px = ev.getX(idx)
                 val py = ev.getY(idx)
-                val pad = UiKit.dpF(this, 8f)
+                // 3dp touch pad keeps a 4dp dead-zone between Pause and Stop (10dp marginEnd) so hitboxes never overlap
+                val pad = UiKit.dpF(this, 3f)
                 val now = SystemClock.uptimeMillis()
                 when {
                     isTouchInView(stopCircle, px, py, pad) -> {
-                        if (now - lastFastCapsuleDispatchMs >= 350L) {
-                            lastFastCapsuleDispatchMs = now
+                        interceptedPointerId = ev.getPointerId(idx)
+                        if (now - lastFastStopMs >= 300L) {
+                            lastFastStopMs = now
                             pulseCircle(stopCircle)
                             onCapsuleStopClicked()
                         }
                         return true
                     }
                     isTouchInView(playPauseCircle, px, py, pad) -> {
-                        if (now - lastFastCapsuleDispatchMs >= 350L) {
-                            lastFastCapsuleDispatchMs = now
+                        interceptedPointerId = ev.getPointerId(idx)
+                        if (now - lastFastPauseMs >= 300L) {
+                            lastFastPauseMs = now
                             pulseCircle(playPauseCircle)
                             onCapsulePlayPauseClicked()
                         }
@@ -394,11 +418,10 @@ class TestActivity : Activity() {
     }
 
     override fun onDestroy() {
-        pendingRotateFallback?.let { mainHandler.removeCallbacks(it) }
+        mainHandler.removeCallbacksAndMessages(null)
         pendingRotateFallback = null
-        if (!isChangingConfigurations) {
-            ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
-        }
+        runCatching { activeDialog?.dismiss() }
+        activeDialog = null
         super.onDestroy()
     }
 
@@ -466,7 +489,7 @@ class TestActivity : Activity() {
             addView(capsulePlayIcon, FrameLayout.LayoutParams(UiKit.dp(this@TestActivity, 20), UiKit.dp(this@TestActivity, 20), Gravity.CENTER))
             UiKit.attachPressBounce(this, pressedScale = 0.88f)
             setOnClickListener {
-                if (SystemClock.uptimeMillis() - lastFastCapsuleDispatchMs < 350L) return@setOnClickListener
+                if (SystemClock.uptimeMillis() - lastFastPauseMs < 300L) return@setOnClickListener
                 onCapsulePlayPauseClicked()
             }
         }
@@ -481,7 +504,7 @@ class TestActivity : Activity() {
             ))
             UiKit.attachPressBounce(this, pressedScale = 0.88f)
             setOnClickListener {
-                if (SystemClock.uptimeMillis() - lastFastCapsuleDispatchMs < 350L) return@setOnClickListener
+                if (SystemClock.uptimeMillis() - lastFastStopMs < 300L) return@setOnClickListener
                 onCapsuleStopClicked()
             }
         }
@@ -610,7 +633,8 @@ class TestActivity : Activity() {
         svc?.setOverlayTemporarilyHidden(false)
         val wantLabel = if (desired == TrialOrientation.LANDSCAPE) "横屏" else "竖屏"
         val (curW, curH) = TaskStore.screenSize(this)
-        AlertDialog.Builder(this)
+        activeDialog?.dismiss()
+        activeDialog = AlertDialog.Builder(this)
             .setTitle("当前窗口未自动切换$wantLabel")
             .setMessage("「${task.name}」为${wantLabel}键位方案（${task.refWidth}×${task.refHeight}），当前窗口被系统或模拟器锁定在 ${curW}×${curH}。你可以手动旋转设备，或按当前画面比例临时试运行（不会修改原保存方案）。")
             .setPositiveButton("临时按比例试运行") { _, _ ->
@@ -849,23 +873,21 @@ class TestActivity : Activity() {
     }
 
     private fun showMoreMenu() {
-        val (sw, sh) = TaskStore.screenSize(this)
-        val switchLabel = if (sw > sh) "切换竖屏测试" else "切换横屏测试"
-        val items = arrayOf("清空测试统计", "呼出当前方案悬浮窗", switchLabel, "编辑当前方案", "关闭悬浮窗")
-        AlertDialog.Builder(this)
-            .setTitle("点击测试选项")
+        val items = arrayOf("编辑当前方案", "关闭悬浮窗")
+        activeDialog?.dismiss()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("更多操作")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> canvasView.resetStats()
-                    1 -> onOpenOverlayClicked()
-                    2 -> toggleCanvasOrientation()
-                    3 -> {
+                    0 -> {
                         val active = TaskStore.getActiveTask(this)
                         if (active != null) {
                             startActivity(Intent(this, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, active.id))
+                        } else {
+                            Toast.makeText(this, "暂无方案可编辑", Toast.LENGTH_SHORT).show()
                         }
                     }
-                    4 -> {
+                    1 -> {
                         ClickerAccessibilityService.instance?.hideOverlay()
                         refreshLiveStatus()
                     }

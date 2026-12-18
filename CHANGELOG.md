@@ -2,6 +2,13 @@
 
 本文件记录「纯净连点器 (Pure Clicker)」的各版本功能更新与问题修复。
 
+## v1.0.36 (`versionCode = 37`)
+- **浮窗「快捷设置」极简瘦身**：精简为「方案循环轮数 (0=无限)」「点击间隔 (ms) + 一键速度档位」「滑动修改坐标点大小」三项最常用控件，支持智能脏检测（仅拖动点大小不误改原步骤间隔），其余防检测/时长/开关统一由主 App「设置」管理，彻底消除双写漂移。
+- **编辑页与参数校验统一**：修复竖屏手机下无法编辑横屏方案坐标的 Bug（改按方案自身基准分辨率 `refWidth × refHeight` 校验）；抽取单一 `ClickAction.createDefault` 与 `InputBounds.pressRangeFor` 口径，补齐编辑页间隔/按压/延迟/区域范围严校验并修复空循环输入高亮矛盾。
+- **测试页事件流与体验精简**：修复 `TestActivity.dispatchTouchEvent` 暂停/停止热区重叠、共享防抖与事件配对（3dp 容差无重叠 + 独立防抖 + 按 `pointerId` 完整吞掉 `MOVE/UP`）；移除 `···` 菜单与顶栏重复的 3 项以及方案页重复的关于链接。
+- **Shizuku 底层注入、授权与录制加固**：修复 `injectMultiTouch` 中途失败未抬起已按手指的幽灵触控风险；新增 `abortActiveGesture()` 支持停止/暂停即时打断长按或滑动；`ensureInputManager` 失败允许 3 秒后重试；修复 `ShizukuManager.autoEnsureAccessibilityIfNeeded` 丢 `onResult` 回调导致按钮卡死；序列化录制停止任务消除僵尸 `getevent` 竞态、补齐录制栏添加失败回滚、代际校验与暂停撤销时间戳修正。
+- **系统边界、生命周期与死代码清理**：定时启动强制恢复 `temporarilyHidden` 浮窗；`TaskStore` 损坏 JSON 自动保留备份并启动清理过期定时标签；`SettingsActivity` 同步标点大小不再覆盖其他未保存项；为浮窗弹窗与系统设置跳转补齐异常兜底；修复多处 Dialog/Animator/Handler 泄漏、异形屏连线/黄点偏移、多指拖拽跳飞、动画改用单调时钟 `uptimeMillis()`、音量减设置缓存与滑块 43/45dp 死区；清理 `overlayDirty`/`loadedTaskUpdatedAt`/`pausedDispatchedCount` 等死代码。
+
 ## v1.0.35 (`versionCode = 36`)
 - **根治「未开浮窗直接启动导致标点吃点击」时序 Bug**：
   - `OverlayController.showTask(..., startInRunningMode = true)` 支持直接以 `FLAG_NOT_TOUCHABLE` + `0.35f` 穿透态创建标点（统一走 `computeMarkerWindowConfig()` 单一数据源，并兼容 `TYPE_APPLICATION_OVERLAY` 透明度上限 `0.45f`）。

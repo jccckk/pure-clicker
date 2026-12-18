@@ -16,6 +16,7 @@ import java.util.UUID
 object TaskStore {
     private const val PREF_NAME = "pure_clicker_store"
     private const val KEY_TASKS = "tasks_json"
+    private const val KEY_TASKS_CORRUPT_BACKUP = "tasks_json_corrupt_backup"
     private const val KEY_SETTINGS = "settings_json"
     private const val KEY_INITIALIZED = "seeded_v1"
     private const val KEY_ACTIVE_TASK_ID = "active_task_id"
@@ -55,9 +56,29 @@ object TaskStore {
                 arr.optJSONObject(i)?.let { list.add(ClickTask.fromJson(it)) }
             }
             list
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.e("PureClickerStore", "Failed to parse stored tasks JSON; preserving raw backup", e)
+            if (p.getString(KEY_TASKS_CORRUPT_BACKUP, null) == null) {
+                p.edit().putString(KEY_TASKS_CORRUPT_BACKUP, raw).apply()
+            }
             mutableListOf()
         }
+    }
+
+    /**
+     * Clears stale past scheduled timestamps (e.g. after reboot when alarms do not survive).
+     */
+    fun clearExpiredSchedules(context: Context) {
+        val list = loadTasks(context)
+        val now = System.currentTimeMillis()
+        var changed = false
+        for (t in list) {
+            if (t.scheduledAtMillis in 1L..now) {
+                t.scheduledAtMillis = 0L
+                changed = true
+            }
+        }
+        if (changed) saveTasks(context, list)
     }
 
     fun saveTasks(context: Context, tasks: List<ClickTask>) {

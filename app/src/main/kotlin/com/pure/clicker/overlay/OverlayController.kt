@@ -148,14 +148,11 @@ class OverlayController(
     }
 
     private var currentTask: ClickTask? = null
-    private var loadedTaskUpdatedAt: Long = 0L
-    private var overlayDirty: Boolean = false
     private var isUnsavedDraft: Boolean = false
     private var startedAsBlankDraft: Boolean = false
     private var pendingExternalTask: ClickTask? = null
     private var running = false
     private var paused = false
-    private var pausedDispatchedCount = 0L
     private var markersVisible = true
     private var temporarilyHidden = false
     private var panelCollapsed = false
@@ -206,7 +203,7 @@ class OverlayController(
     private var recorderPollRunnable: Runnable? = null
 
     private fun runRecorderBg(block: () -> Unit) {
-        if (!isShutDown && !recorderExecutor.isShutdown) {
+        if (!recorderExecutor.isShutdown) {
             try {
                 recorderExecutor.execute(block)
                 return
@@ -261,7 +258,11 @@ class OverlayController(
     }
 
     fun onConfigurationChanged(newConfig: Configuration) {
-        val isLand = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE || isLandscapeScreen()
+        val isLand = when (newConfig.orientation) {
+            Configuration.ORIENTATION_LANDSCAPE -> true
+            Configuration.ORIENTATION_PORTRAIT -> false
+            else -> isLandscapeScreen()
+        }
         mainHandler.post { handleOrientationCheck(force = false, explicitLandscape = isLand) }
     }
 
@@ -357,6 +358,23 @@ class OverlayController(
             else -> panelCollapsed
         }
         clampControlBarPosition(bar, lp, collapsed = targetCollapsed, explicitLandscape = landscape)
+
+        // Keep idle markers inside the new screen bounds so FLAG_LAYOUT_NO_LIMITS never traps them off-screen
+        if (changed && !running && !paused) {
+            for (m in markers) {
+                val mw = if (m.params.width > 0) m.params.width else m.view.width.coerceAtLeast(UiKit.dp(service, 44))
+                val mh = if (m.params.height > 0) m.params.height else m.view.height.coerceAtLeast(UiKit.dp(service, 44))
+                val maxX = (sw - mw).coerceAtLeast(0)
+                val maxY = (sh - mh).coerceAtLeast(0)
+                val clampedX = m.params.x.coerceIn(0, maxX)
+                val clampedY = m.params.y.coerceIn(0, maxY)
+                if (clampedX != m.params.x || clampedY != m.params.y) {
+                    m.params.x = clampedX
+                    m.params.y = clampedY
+                    safeUpdate(m.view, m.params)
+                }
+            }
+        }
 
         if (shouldCollapse && !panelCollapsed) {
             Log.i(TAG, "Landscape detected (${sw}x${sh}), auto-collapsing horizontal floating bar")
@@ -536,8 +554,6 @@ class OverlayController(
             paused = false
         }
         currentTask = task
-        loadedTaskUpdatedAt = task.updatedAtMillis
-        overlayDirty = false
         isUnsavedDraft = isBlankDraft && task.actions.isEmpty()
         startedAsBlankDraft = isBlankDraft
         pendingExternalTask = null
@@ -572,8 +588,6 @@ class OverlayController(
     fun syncTaskFromExternal(updated: ClickTask) {
         if (controlBarView == null || currentTask?.id != updated.id) return
         currentTask = updated.deepCopy()
-        loadedTaskUpdatedAt = updated.updatedAtMillis
-        overlayDirty = false
         pendingExternalTask = null
         if (!running && !paused) {
             rebuildMarkers()
@@ -584,13 +598,6 @@ class OverlayController(
     fun markExternalTaskUpdated(updated: ClickTask) {
         if (currentTask?.id != updated.id) return
         pendingExternalTask = updated.deepCopy()
-        loadedTaskUpdatedAt = maxOf(loadedTaskUpdatedAt, updated.updatedAtMillis)
-        overlayDirty = false
-    }
-
-    fun syncTaskTimestamp(updatedAt: Long) {
-        loadedTaskUpdatedAt = maxOf(loadedTaskUpdatedAt, updatedAt)
-        overlayDirty = false
     }
 
     private fun commitOverlayEdit(task: ClickTask) {
@@ -600,19 +607,15 @@ class OverlayController(
                 TaskStore.deleteTask(service, task.id)
                 isUnsavedDraft = true
             }
-            overlayDirty = false
             onOverlayStateChanged()
             return
         }
         val wasUnsaved = isUnsavedDraft
         isUnsavedDraft = false
-        overlayDirty = true
         onTaskChanged(task)
         if (wasUnsaved) {
             TaskStore.setActiveTaskId(service, task.id)
         }
-        loadedTaskUpdatedAt = maxOf(loadedTaskUpdatedAt, task.updatedAtMillis)
-        overlayDirty = false
         onOverlayStateChanged()
     }
 
@@ -620,19 +623,12 @@ class OverlayController(
         val prevPaused = paused
         running = isRunning
         paused = isPaused
-        if (isPaused) {
-            pausedDispatchedCount = totalDispatched
-        } else if (!isRunning) {
-            pausedDispatchedCount = 0L
-        }
         if (!isRunning) {
             setMarkersRunningMode(false, false)
             if (!isPaused && controlBarView != null) {
                 pendingExternalTask?.let { pending ->
                     if (currentTask?.id == pending.id) {
                         currentTask = pending.deepCopy()
-                        loadedTaskUpdatedAt = pending.updatedAtMillis
-                        overlayDirty = false
                         rebuildMarkers()
                     }
                     pendingExternalTask = null
@@ -709,6 +705,7 @@ class OverlayController(
 
     fun dismissAll() {
         recordingGeneration++
+        mainHandler.removeCallbacksAndMessages(null)
         unregisterDisplayListener()
         lastObservedLandscape = null
         lastObservedWidth = 0
@@ -738,15 +735,12 @@ class OverlayController(
         touchIndicatorView?.let { safeRemove(it) }
         touchIndicatorView = null
         currentTask = null
-        loadedTaskUpdatedAt = 0L
-        overlayDirty = false
         isUnsavedDraft = false
         startedAsBlankDraft = false
         pendingExternalTask = null
         temporarilyHidden = false
         running = false
         paused = false
-        pausedDispatchedCount = 0L
         // Authoritative process-wide sweep: guarantees zero zombie markers or stale windows survive
         purgeAllTrackedWindows(service)
         resetWindowContext()
@@ -775,7 +769,7 @@ class OverlayController(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             touchable = false
-        ).apply { alpha = 0.92f }
+        ).apply { alpha = 0.78f }
         safeAdd(v, lp)
         touchIndicatorView = v
     }
@@ -792,7 +786,7 @@ class OverlayController(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             touchable = false
-        ).apply { alpha = 0.92f }
+        ).apply { alpha = 0.78f }
         safeAdd(v, lp)
         swipeLinesView = v
     }
@@ -1103,10 +1097,6 @@ class OverlayController(
             panelCollapsed = true
             middleBox.visibility = View.GONE
             toggleFoldBtn.updateVisual(icon = foldToggleIcon(collapsed = true, horizontal = horizontal), text = "展开")
-            val collapsedH = UiKit.dp(service, spec.estimatedHeightDp(collapsed = true, paused = false))
-            if (!horizontal) {
-                lp.y = ((sh - collapsedH) / 2).coerceIn(UiKit.dp(service, 8), (sh - collapsedH - UiKit.dp(service, 8)).coerceAtLeast(UiKit.dp(service, 8)))
-            }
         }
 
         rail.scaleX = 0.86f
@@ -1225,7 +1215,7 @@ class OverlayController(
         negativeLabel: String = "取消",
         landscapeWidthFraction: Float = 0.58f,
         landscapeMaxWidthDp: Int = 540
-    ): Dialog {
+    ): Dialog? {
         val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog)
         val (sw, sh) = TaskStore.screenSize(service)
         val isLandscape = sw > sh
@@ -1353,7 +1343,11 @@ class OverlayController(
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setDimAmount(0.30f)
         }
-        dialog.show()
+        val shown = runCatching { dialog.show() }.onFailure { e ->
+            Log.w(TAG, "showCompactOverlayDialog failed: ${e.javaClass.simpleName}: ${e.message}")
+            if (activeDialog === dialog) activeDialog = null
+        }.isSuccess
+        if (!shown) return null
         dialog.window?.apply {
             clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
             setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT)
@@ -1440,8 +1434,6 @@ class OverlayController(
                 TaskStore.upsertTask(service, savedCopy)
                 TaskStore.setActiveTaskId(service, savedCopy.id)
                 currentTask = savedCopy
-                loadedTaskUpdatedAt = savedCopy.updatedAtMillis
-                overlayDirty = false
                 isUnsavedDraft = false
                 startedAsBlankDraft = false
                 pendingExternalTask = null
@@ -1486,8 +1478,6 @@ class OverlayController(
                 (selected.refWidth > selected.refHeight) != (sw > sh)
             TaskStore.setActiveTaskId(service, prepared.id)
             currentTask = prepared
-            loadedTaskUpdatedAt = prepared.updatedAtMillis
-            overlayDirty = false
             isUnsavedDraft = false
             startedAsBlankDraft = false
             pendingExternalTask = null
@@ -1624,8 +1614,6 @@ class OverlayController(
                 )
                 // Do NOT persist blank draft until the user adds at least 1 key
                 currentTask = blank
-                loadedTaskUpdatedAt = blank.updatedAtMillis
-                overlayDirty = false
                 isUnsavedDraft = true
                 startedAsBlankDraft = true
                 pendingExternalTask = null
@@ -1653,66 +1641,64 @@ class OverlayController(
         }
 
         val currentIntervals = task.actions.map { it.intervalMs }.distinct()
-        val taskIntervalHint = when {
-            currentIntervals.isEmpty() -> "当前任务暂无步骤"
-            currentIntervals.size == 1 -> "当前任务各步实际间隔：${currentIntervals.first()} ms"
-            else -> "当前任务各步间隔：${currentIntervals.min()}~${currentIntervals.max()} ms"
-        }
-        container.addView(TextView(ctx).apply {
-            text = "$taskIntervalHint · 勾选下方「同步当前任务」可批量改写"
-            textSize = if (isLandscape) 10.5f else 11.5f
-            setTextColor(0xFF38BDF8.toInt())
-            setPadding(0, 0, 0, UiKit.dp(ctx, if (isLandscape) 4 else 6))
-        })
+        val initialIntervalMs = if (currentIntervals.size == 1) currentIntervals.first() else settings.defaultClickIntervalMs
+        val initialIntervalText = initialIntervalMs.toString()
 
-        val (rName, etName) = UiKit.makeNumberInputRow(ctx, "方案名称", task.name, "方案名称", isNumber = false, compact = isLandscape)
-        val (rLoop, etLoop) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "循环轮数 (0=无限)" else "方案循环轮数 (0=无限)", task.loopCount.toString(), compact = isLandscape)
-        val (rInt, etInt) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "新步间隔 (ms)" else "全局默认间隔 (新步, ms)", settings.defaultClickIntervalMs.toString(), compact = isLandscape)
-        val (rPress, etPress) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "新步按下 (ms)" else "全局默认按下 (新步, ms)", settings.defaultPressDurationMs.toString(), compact = isLandscape)
-        val (rOff, etOff) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "偏移 (±px)" else "随机坐标偏移 (±px)", settings.randomOffsetPx.toString(), compact = isLandscape)
-        val (rDelay, etDelay) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "随机延迟 (ms)" else "随机延迟上限 (ms)", settings.randomDelayMs.toString(), compact = isLandscape)
-        val (rMaxRun, etMaxRun) = UiKit.makeNumberInputRow(ctx, if (isLandscape) "限时 (秒,0=不限)" else "最长运行 (秒, 0=不限)", settings.maxRunSeconds.toString(), compact = isLandscape)
-
-        fun switchRow(label: String, checked: Boolean): Pair<LinearLayout, Switch> {
-            val row = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                val pv = UiKit.dp(ctx, if (isLandscape) 3 else 5)
-                setPadding(0, pv, 0, pv)
-            }
-            val tv = TextView(ctx).apply {
-                text = label
-                textSize = if (isLandscape) 12f else 13f
-                setTextColor(UiKit.TEXT_PRIMARY)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val sw = UiKit.makeIosSwitch(ctx, checked = checked)
-            row.setOnClickListener { if (sw.isEnabled) sw.toggle() }
-            row.addView(tv)
-            row.addView(sw)
-            return row to sw
-        }
-
-        val hasSteps = task.actions.isNotEmpty()
-        val (rSwApplyTask, swApplyTask) = switchRow(
-            if (isLandscape) "同步间隔到当前任务" else "将上方间隔与按下同步到当前任务所有步骤",
-            false
+        // 1. 循环轮数 (0=无限)
+        val (rLoop, etLoop) = UiKit.makeNumberInputRow(
+            ctx,
+            if (isLandscape) "循环轮数 (0=无限)" else "方案循环轮数 (0=无限)",
+            task.loopCount.toString(),
+            compact = isLandscape
         )
-        if (!hasSteps) {
-            swApplyTask.isEnabled = false
-            rSwApplyTask.alpha = 0.42f
-        }
-        val (rSwRand, swRand) = switchRow(if (isLandscape) "随机延迟防检测" else "启用随机延迟防检测", settings.enableRandomDelay)
-        rDelay.alpha = if (settings.enableRandomDelay) 1f else 0.42f
-        swRand.setOnCheckedChangeListener { _, checked ->
-            rDelay.alpha = if (checked) 1f else 0.42f
-        }
-        val (rSwInd, swInd) = switchRow(if (isLandscape) "点击轨迹黄点" else "显示点击轨迹黄点", settings.showTouchIndicator)
-        val (rSwFold, swFold) = switchRow(if (isLandscape) "运行自动折叠" else "运行时自动折叠侧边栏", settings.autoCollapseOnRun)
-        val (rSwLandFold, swLandFold) = switchRow(if (isLandscape) "横屏自动折叠" else "检测到横屏自动折叠悬浮窗", settings.autoCollapseOnLandscape)
-        val (rSwVolStop, swVolStop) = switchRow(if (isLandscape) "长按音量减停" else "长按音量减键紧急停止", settings.volumeDownLongPressStop)
-        val (rSwCountdown, swCountdown) = switchRow(if (isLandscape) "启动前倒计时3秒" else "启动任务前倒计时 3 秒", settings.countdownBeforeRun)
+        // 2. 点击间隔 (ms) + one-tap speed preset chips
+        val (rInt, etInt) = UiKit.makeNumberInputRow(
+            ctx,
+            if (isLandscape) "点击间隔 (ms)" else "点击间隔 (ms)",
+            initialIntervalText,
+            compact = isLandscape
+        )
+        var intervalTouched = false
 
+        val quickSpeedRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiKit.dp(ctx, 4), 0, UiKit.dp(ctx, if (isLandscape) 6 else 8))
+        }
+        val speedChips = mutableListOf<Pair<android.widget.Button, Long>>()
+        fun updateSpeedChipHighlights() {
+            val curMs = etInt.text.toString().trim().toLongOrNull()
+            for ((btn, ms) in speedChips) {
+                val active = curMs == ms
+                btn.background = UiKit.roundedBg(if (active) UiKit.ACCENT_BLUE else UiKit.BG_SURFACE, UiKit.dpF(ctx, 10f))
+                btn.setTextColor(if (active) Color.WHITE else 0xFFCBD5E1.toInt())
+            }
+        }
+        listOf("20ms" to 20L, "50ms" to 50L, "100ms" to 100L, "200ms" to 200L, "500ms" to 500L)
+            .forEachIndexed { idx, (label, ms) ->
+                val chip = UiKit.makePillButton(ctx, label, UiKit.BG_SURFACE, 0xFFCBD5E1.toInt(), 11f, 4, 4) {
+                    intervalTouched = true
+                    etInt.setText(ms.toString())
+                    updateSpeedChipHighlights()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx > 0) marginStart = UiKit.dp(ctx, 4)
+                    }
+                }
+                speedChips.add(chip to ms)
+                quickSpeedRow.addView(chip)
+            }
+        etInt.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (s?.toString()?.trim() != initialIntervalText) intervalTouched = true
+                updateSpeedChipHighlights()
+            }
+        })
+        updateSpeedChipHighlights()
+
+        // 3. 滑动修改坐标点大小 (real-time preview)
         var selectedMarkerSizeDp = settings.markerSizeDp
         val markerSizeSlider = MarkerSizeControlView(
             context = ctx,
@@ -1729,94 +1715,16 @@ class OverlayController(
             ).apply { topMargin = UiKit.dp(ctx, if (isLandscape) 6 else 10) }
         }
 
-        // One-tap speed preset chips with live active blue highlight
-        val quickSpeedRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, UiKit.dp(ctx, if (isLandscape) 6 else 8))
-        }
-        val speedChips = mutableListOf<Pair<android.widget.Button, Long>>()
-        fun updateSpeedChipHighlights() {
-            val curMs = etInt.text.toString().trim().toLongOrNull()
-            for ((btn, ms) in speedChips) {
-                val active = curMs == ms
-                btn.background = UiKit.roundedBg(if (active) UiKit.ACCENT_BLUE else UiKit.BG_SURFACE, UiKit.dpF(ctx, 10f))
-                btn.setTextColor(if (active) Color.WHITE else 0xFFCBD5E1.toInt())
-            }
-        }
-        listOf("20ms" to 20L, "50ms" to 50L, "100ms" to 100L, "200ms" to 200L, "500ms" to 500L)
-            .forEachIndexed { idx, (label, ms) ->
-                val chip = UiKit.makePillButton(ctx, label, UiKit.BG_SURFACE, 0xFFCBD5E1.toInt(), 11f, 4, 4) {
-                    etInt.setText(ms.toString())
-                    if (hasSteps) swApplyTask.isChecked = true
-                    updateSpeedChipHighlights()
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        if (idx > 0) marginStart = UiKit.dp(ctx, 4)
-                    }
-                }
-                speedChips.add(chip to ms)
-                quickSpeedRow.addView(chip)
-            }
-        etInt.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) { updateSpeedChipHighlights() }
-        })
-        updateSpeedChipHighlights()
+        container.addView(rLoop)
+        container.addView(rInt)
         container.addView(quickSpeedRow)
-
-        if (isLandscape) {
-            val cols = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.TOP
-            }
-            val leftCol = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.08f)
-            }
-            val rightCol = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = UiKit.dp(ctx, 14)
-                }
-            }
-            leftCol.addView(rName)
-            leftCol.addView(rLoop)
-            leftCol.addView(rInt)
-            leftCol.addView(rPress)
-            leftCol.addView(rMaxRun)
-            leftCol.addView(rSwLandFold)
-            leftCol.addView(rSwVolStop)
-
-            rightCol.addView(rOff)
-            rightCol.addView(rDelay)
-            rightCol.addView(rSwApplyTask)
-            rightCol.addView(rSwRand)
-            rightCol.addView(rSwInd)
-            rightCol.addView(rSwFold)
-            rightCol.addView(rSwCountdown)
-
-            cols.addView(leftCol)
-            cols.addView(rightCol)
-            container.addView(cols)
-        } else {
-            container.addView(rName)
-            container.addView(rLoop)
-            container.addView(rInt)
-            container.addView(rPress)
-            container.addView(rSwApplyTask)
-            container.addView(rOff)
-            container.addView(rDelay)
-            container.addView(rMaxRun)
-            container.addView(rSwRand)
-            container.addView(rSwInd)
-            container.addView(rSwFold)
-            container.addView(rSwLandFold)
-            container.addView(rSwVolStop)
-            container.addView(rSwCountdown)
-        }
         container.addView(markerSizeSlider)
+        container.addView(TextView(ctx).apply {
+            text = "更多防检测、时长与开关请在 App「设置」中修改"
+            textSize = 11f
+            setTextColor(UiKit.TEXT_SECONDARY)
+            setPadding(0, UiKit.dp(ctx, 8), 0, 0)
+        })
 
         val dlg = showCompactOverlayDialog(
             title = "快捷设置",
@@ -1837,71 +1745,39 @@ class OverlayController(
                     etInt.text.toString(),
                     InputBounds.MIN_INTERVAL_MS,
                     InputBounds.MAX_INTERVAL_MS,
-                    settings.defaultClickIntervalMs
+                    initialIntervalMs
                 )
                 if (intParsed.invalid || intParsed.overflowed) {
                     Toast.makeText(service, "点击间隔超出范围（支持 ${InputBounds.MIN_INTERVAL_MS}~${InputBounds.MAX_INTERVAL_MS} ms）", Toast.LENGTH_SHORT).show()
                     return@showCompactOverlayDialog false
                 }
-                val pressParsed = InputBounds.parseClampedLong(etPress.text.toString(), InputBounds.MIN_PRESS_MS, InputBounds.MAX_PRESS_MS, settings.defaultPressDurationMs)
-                if (pressParsed.invalid || pressParsed.overflowed) {
-                    Toast.makeText(service, "按下时长超出范围（支持 ${InputBounds.MIN_PRESS_MS}~${InputBounds.MAX_PRESS_MS} ms）", Toast.LENGTH_SHORT).show()
-                    return@showCompactOverlayDialog false
-                }
-                val offParsed = InputBounds.parseClampedInt(etOff.text.toString(), InputBounds.MIN_OFFSET_PX, InputBounds.MAX_OFFSET_PX, settings.randomOffsetPx)
-                if (offParsed.invalid || offParsed.overflowed) {
-                    Toast.makeText(service, "随机坐标偏移超出范围（支持 ${InputBounds.MIN_OFFSET_PX}~${InputBounds.MAX_OFFSET_PX} px）", Toast.LENGTH_SHORT).show()
-                    return@showCompactOverlayDialog false
-                }
-                val delayParsed = InputBounds.parseClampedInt(etDelay.text.toString(), InputBounds.MIN_RANDOM_DELAY_MS, InputBounds.MAX_RANDOM_DELAY_MS, settings.randomDelayMs)
-                if (delayParsed.invalid || delayParsed.overflowed) {
-                    Toast.makeText(service, "随机间隔增量超出范围（支持 ${InputBounds.MIN_RANDOM_DELAY_MS}~${InputBounds.MAX_RANDOM_DELAY_MS} ms）", Toast.LENGTH_SHORT).show()
-                    return@showCompactOverlayDialog false
-                }
-                val maxRunParsed = InputBounds.parseClampedInt(etMaxRun.text.toString(), 0, InputBounds.MAX_RUN_SECONDS, settings.maxRunSeconds)
-                if (maxRunParsed.invalid || maxRunParsed.overflowed) {
-                    Toast.makeText(service, "最长运行时间超出范围（支持 0~${InputBounds.MAX_RUN_SECONDS} 秒，0=不限）", Toast.LENGTH_SHORT).show()
-                    return@showCompactOverlayDialog false
-                }
 
-                task.name = etName.text.toString().trim().ifEmpty { task.name }
+                // Always reload fresh settings right before saving so concurrent SettingsActivity changes aren't clobbered
+                val latestSettings = TaskStore.loadSettings(service)
                 task.loopCount = loopParsed.value
-                val didSyncSteps = swApplyTask.isChecked && task.actions.isNotEmpty()
-                if (didSyncSteps) {
+                val shouldApplyInterval = intervalTouched || etInt.text.toString().trim() != initialIntervalText
+                if (shouldApplyInterval && task.actions.isNotEmpty()) {
                     for (a in task.actions) {
                         a.intervalMs = intParsed.value
-                        if (a.type == ActionType.SINGLE_CLICK || a.type == ActionType.DOUBLE_CLICK ||
-                            a.type == ActionType.AREA_CLICK || a.type == ActionType.MULTI_TOUCH
-                        ) {
-                            a.pressDurationMs = pressParsed.value
-                        }
                     }
                 }
-                val newSettings = settings.copy(
-                    defaultClickIntervalMs = intParsed.value,
-                    defaultPressDurationMs = pressParsed.value,
-                    randomOffsetPx = offParsed.value,
-                    randomDelayMs = delayParsed.value,
-                    maxRunSeconds = maxRunParsed.value,
-                    markerSizeDp = selectedMarkerSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP),
-                    enableRandomDelay = swRand.isChecked,
-                    showTouchIndicator = swInd.isChecked,
-                    autoCollapseOnRun = swFold.isChecked,
-                    autoCollapseOnLandscape = swLandFold.isChecked,
-                    volumeDownLongPressStop = swVolStop.isChecked,
-                    countdownBeforeRun = swCountdown.isChecked
+                val newSettings = latestSettings.copy(
+                    defaultClickIntervalMs = if (shouldApplyInterval) intParsed.value else latestSettings.defaultClickIntervalMs,
+                    markerSizeDp = selectedMarkerSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP)
                 )
                 TaskStore.saveSettings(service, newSettings)
                 onSettingsUpdated(newSettings)
                 commitOverlayEdit(task)
-                val syncNote = if (didSyncSteps) "（已同步到当前任务 ${task.actions.size} 步）" else ""
-                Toast.makeText(service, "设置已保存$syncNote", Toast.LENGTH_SHORT).show()
+                val syncNote = if (shouldApplyInterval && task.actions.isNotEmpty()) {
+                    "（已应用间隔 ${intParsed.value}ms 到当前 ${task.actions.size} 步）"
+                } else ""
+                Toast.makeText(service, "快捷设置已保存$syncNote", Toast.LENGTH_SHORT).show()
                 true
             },
-            landscapeWidthFraction = 0.64f,
-            landscapeMaxWidthDp = 560
+            landscapeWidthFraction = 0.56f,
+            landscapeMaxWidthDp = 460
         )
-        dlg.setOnDismissListener {
+        dlg?.setOnDismissListener {
             if (activeDialog === dlg) activeDialog = null
             if (controlBarView != null && !isShutDown) {
                 val savedSize = TaskStore.loadSettings(service).markerSizeDp
@@ -1957,8 +1833,8 @@ class OverlayController(
                     )
                 }
                 ActionType.AREA_CLICK -> {
-                    val wPx = action.areaWidth.roundToInt().coerceIn(UiKit.dp(service, 56), 900)
-                    val hPx = action.areaHeight.roundToInt().coerceIn(UiKit.dp(service, 56), 900)
+                    val wPx = action.areaWidth.roundToInt().coerceIn(InputBounds.MIN_AREA_PX, InputBounds.MAX_AREA_PX)
+                    val hPx = action.areaHeight.roundToInt().coerceIn(InputBounds.MIN_AREA_PX, InputBounds.MAX_AREA_PX)
                     val cfg = computeMarkerWindowConfig(isRunning = running, isPaused = paused, overlayType = overlayType())
                     val view = AreaTargetView(service, "${stepNum}区域", action.type.colorHex).apply {
                         alpha = cfg.alpha
@@ -2116,6 +1992,7 @@ class OverlayController(
         onMoveFinished: () -> Unit,
         onTap: () -> Unit
     ) {
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
         var downRawX = 0f
         var downRawY = 0f
         var initX = 0
@@ -2128,6 +2005,7 @@ class OverlayController(
             if (running || paused) return@setOnTouchListener false
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    activePointerId = ev.getPointerId(0)
                     downRawX = ev.rawX
                     downRawY = ev.rawY
                     initX = lp.x
@@ -2136,6 +2014,9 @@ class OverlayController(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (activePointerId == MotionEvent.INVALID_POINTER_ID || ev.findPointerIndex(activePointerId) != 0) {
+                        return@setOnTouchListener true
+                    }
                     val dx = ev.rawX - downRawX
                     val dy = ev.rawY - downRawY
                     if (hypot(dx.toDouble(), dy.toDouble()) > slop) moved = true
@@ -2153,11 +2034,21 @@ class OverlayController(
                     }
                     true
                 }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (ev.getPointerId(ev.actionIndex) == activePointerId) {
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                    }
+                    true
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (moved) {
-                        onMoveFinished()
-                    } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
-                        onTap()
+                    val wasActive = activePointerId != MotionEvent.INVALID_POINTER_ID
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    if (wasActive) {
+                        if (moved) {
+                            onMoveFinished()
+                        } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                            onTap()
+                        }
                     }
                     true
                 }
@@ -2175,6 +2066,7 @@ class OverlayController(
         onLongClick: (() -> Unit)? = null,
         triggerOnCancelWhenRunning: Boolean = false
     ) {
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
         var downRawX = 0f
         var downRawY = 0f
         var initX = 0
@@ -2195,6 +2087,7 @@ class OverlayController(
         handle.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    activePointerId = ev.getPointerId(0)
                     downRawX = ev.rawX
                     downRawY = ev.rawY
                     initX = lp.x
@@ -2218,6 +2111,9 @@ class OverlayController(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (activePointerId == MotionEvent.INVALID_POINTER_ID || ev.findPointerIndex(activePointerId) != 0) {
+                        return@setOnTouchListener true
+                    }
                     val dx = ev.rawX - downRawX
                     val dy = ev.rawY - downRawY
                     if (abs(dx) > slop || abs(dy) > slop) {
@@ -2241,7 +2137,14 @@ class OverlayController(
                     }
                     true
                 }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (ev.getPointerId(ev.actionIndex) == activePointerId) {
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                    }
+                    true
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     mainHandler.removeCallbacks(longPressRunnable)
                     if (onClick != null || onLongClick != null) {
                         (v as? SidebarIconButton)?.setPressedVisual(false)
@@ -2305,47 +2208,7 @@ class OverlayController(
                 task.refWidth = sw
                 task.refHeight = sh
             }
-            val action = when (type) {
-                ActionType.SINGLE_CLICK -> ClickAction(
-                    type = type, x = cx, y = cy,
-                    pressDurationMs = settings.defaultPressDurationMs,
-                    intervalMs = settings.defaultClickIntervalMs
-                )
-                ActionType.DOUBLE_CLICK -> ClickAction(
-                    type = type, x = cx, y = cy,
-                    pressDurationMs = settings.defaultPressDurationMs,
-                    intervalMs = settings.defaultClickIntervalMs.coerceAtLeast(120L)
-                )
-                ActionType.LONG_PRESS -> ClickAction(
-                    type = type, x = cx, y = cy,
-                    pressDurationMs = settings.defaultLongPressMs,
-                    intervalMs = settings.defaultClickIntervalMs
-                )
-                ActionType.AREA_CLICK -> ClickAction(
-                    type = type, x = cx, y = cy,
-                    areaWidth = 220f, areaHeight = 220f,
-                    pressDurationMs = settings.defaultPressDurationMs,
-                    intervalMs = settings.defaultClickIntervalMs
-                )
-                ActionType.MULTI_TOUCH -> ClickAction(
-                    type = type, x = cx, y = cy,
-                    multiPoints = mutableListOf(
-                        Point2D((cx - 110f).coerceAtLeast(80f), cy),
-                        Point2D((cx + 110f).coerceAtMost(sw - 80f), cy)
-                    ),
-                    pressDurationMs = settings.defaultPressDurationMs,
-                    intervalMs = settings.defaultClickIntervalMs
-                )
-                ActionType.SWIPE -> ClickAction(
-                    type = type, x = cx, y = (cy + 110f).coerceAtMost(sh - 90f),
-                    endX = cx, endY = (cy - 110f).coerceAtLeast(120f),
-                    pressDurationMs = settings.defaultSwipeDurationMs,
-                    intervalMs = settings.defaultClickIntervalMs
-                )
-                ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> ClickAction(
-                    type = type, x = cx, y = cy, intervalMs = 300L
-                )
-            }
+            val action = ClickAction.createDefault(type, settings, cx, cy, sw, sh)
             val wasHidden = !markersVisible
             markersVisible = true
             task.actions.add(action)
@@ -2501,9 +2364,10 @@ class OverlayController(
                     Toast.makeText(service, "间隔时间超出范围（支持 ${InputBounds.MIN_INTERVAL_MS}~${InputBounds.MAX_INTERVAL_MS} ms）", Toast.LENGTH_SHORT).show()
                     return@showCompactOverlayDialog false
                 }
-                val pressParsed = InputBounds.parseClampedLong(etPress.text.toString(), InputBounds.MIN_PRESS_MS, InputBounds.MAX_PRESS_MS, action.pressDurationMs)
+                val (minPress, maxPress) = InputBounds.pressRangeFor(action.type)
+                val pressParsed = InputBounds.parseClampedLong(etPress.text.toString(), minPress, maxPress, action.pressDurationMs)
                 if (action.type.needsMarker && (pressParsed.invalid || pressParsed.overflowed)) {
-                    Toast.makeText(service, "按下/滑动时长超出范围（支持 ${InputBounds.MIN_PRESS_MS}~${InputBounds.MAX_PRESS_MS} ms）", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(service, "按下/滑动时长超出范围（支持 $minPress~$maxPress ms）", Toast.LENGTH_SHORT).show()
                     return@showCompactOverlayDialog false
                 }
                 val delayParsed = InputBounds.parseClampedLong(etDelay.text.toString(), 0L, InputBounds.MAX_DELAY_MS, action.delayBeforeMs)
@@ -2512,14 +2376,14 @@ class OverlayController(
                     return@showCompactOverlayDialog false
                 }
                 if (action.type == ActionType.AREA_CLICK) {
-                    val wParsed = InputBounds.parseClampedInt(etAreaW?.text?.toString().orEmpty(), 60, 1000, action.areaWidth.toInt())
+                    val wParsed = InputBounds.parseClampedInt(etAreaW?.text?.toString().orEmpty(), InputBounds.MIN_AREA_PX, InputBounds.MAX_AREA_PX, action.areaWidth.toInt())
                     if (wParsed.invalid || wParsed.overflowed) {
-                        Toast.makeText(service, "区域宽度超出范围（支持 60~1000 px）", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(service, "区域宽度超出范围（支持 ${InputBounds.MIN_AREA_PX}~${InputBounds.MAX_AREA_PX} px）", Toast.LENGTH_SHORT).show()
                         return@showCompactOverlayDialog false
                     }
-                    val hParsed = InputBounds.parseClampedInt(etAreaH?.text?.toString().orEmpty(), 60, 1000, action.areaHeight.toInt())
+                    val hParsed = InputBounds.parseClampedInt(etAreaH?.text?.toString().orEmpty(), InputBounds.MIN_AREA_PX, InputBounds.MAX_AREA_PX, action.areaHeight.toInt())
                     if (hParsed.invalid || hParsed.overflowed) {
-                        Toast.makeText(service, "区域高度超出范围（支持 60~1000 px）", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(service, "区域高度超出范围（支持 ${InputBounds.MIN_AREA_PX}~${InputBounds.MAX_AREA_PX} px）", Toast.LENGTH_SHORT).show()
                         return@showCompactOverlayDialog false
                     }
                     action.areaWidth = wParsed.value.toFloat()
@@ -2691,7 +2555,7 @@ class OverlayController(
         val recordedEndTimes = mutableListOf<Long>()
         var captureViewRef: GestureCaptureCanvasView? = null
         var capturePaused = deferCapture
-        var pauseStartedWallMs = if (deferCapture) System.currentTimeMillis() else 0L
+        var pauseStartedWallMs = if (deferCapture) android.os.SystemClock.uptimeMillis() else 0L
         var pauseStartedElapsedMs = if (deferCapture) android.os.SystemClock.elapsedRealtime() else 0L
         val modeTag = if (shizukuPassThrough) "穿透录制" else "触控录制"
 
@@ -2813,7 +2677,7 @@ class OverlayController(
 
         val btnMinH = UiKit.dp(ctx, 42)
         pauseResumeBtn = UiKit.makePillButton(ctx, if (capturePaused) "开始" else "暂停", UiKit.ACCENT_AMBER, Color.WHITE, textSizeSp = 14f, padH = 15, padV = 10) {
-            val nowWall = System.currentTimeMillis()
+            val nowWall = android.os.SystemClock.uptimeMillis()
             val nowElapsed = android.os.SystemClock.elapsedRealtime()
             capturePaused = !capturePaused
             if (capturePaused) {
@@ -2841,12 +2705,19 @@ class OverlayController(
 
         undoBtn = UiKit.makePillButton(ctx, "撤销", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 14f, padH = 15, padV = 10) {
             if (recordedActions.isNotEmpty()) {
+                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                val nowUptime = android.os.SystemClock.uptimeMillis()
                 recordedActions.removeAt(recordedActions.lastIndex)
                 if (recordedEndTimes.isNotEmpty()) {
                     recordedEndTimes.removeAt(recordedEndTimes.lastIndex)
                 }
                 if (recordedEndTimes.isNotEmpty() && recordedEndTimes.last() > 0L) {
-                    recordedEndTimes[recordedEndTimes.lastIndex] = android.os.SystemClock.elapsedRealtime()
+                    recordedEndTimes[recordedEndTimes.lastIndex] = nowElapsed
+                }
+                // If undone while paused, re-anchor pause start so resuming won't shift timestamps into the future
+                if (capturePaused) {
+                    pauseStartedWallMs = nowUptime
+                    pauseStartedElapsedMs = nowElapsed
                 }
                 captureViewRef?.undoLast()
                 refreshRecorderBarVisuals()
@@ -3025,6 +2896,18 @@ class OverlayController(
                 recorderBarParams = fallbackLp
             }
         }
+        if (recorderBar == null) {
+            Log.e(TAG, "Failed to attach recorder control bar; rolling back recording")
+            val prev = savedTaskBeforeRecord
+            val prevBlank = savedBlankDraftBeforeRecord
+            if (shizukuPassThrough) {
+                runRecorderBg { ShizukuManager.stopTouchRecording() }
+            }
+            dismissRecorder()
+            if (prev != null) showTask(prev, isBlankDraft = prevBlank)
+            Toast.makeText(service, "录制悬浮条创建失败，请检查悬浮窗与无障碍权限", Toast.LENGTH_LONG).show()
+            return
+        }
         // Allow dragging from the status area or empty bar background cleanly
         makeRecorderBarDraggable(statusRow, bar, attachedBarLp, attachedBarWm)
         makeRecorderBarDraggable(bar, bar, attachedBarLp, attachedBarWm)
@@ -3037,15 +2920,21 @@ class OverlayController(
         onOverlayStateChanged()
 
         if (shizukuPassThrough) {
+            val recGen = recordingGeneration
             shizukuRecordingActive = true
+            val pollInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
             val poll = object : Runnable {
                 override fun run() {
-                    if (!shizukuRecordingActive || isShutDown) return
+                    if (!shizukuRecordingActive || isShutDown || recGen != recordingGeneration) return
+                    if (!pollInFlight.compareAndSet(false, true)) return
+                    val self = this
+                    val wasPausedBeforeDrain = capturePaused
                     runRecorderBg {
                         val batch = ShizukuManager.drainRecordedGestures()
-                        if (batch.isNotEmpty() && shizukuRecordingActive && !isShutDown) {
-                            mainHandler.post {
-                                if (!shizukuRecordingActive || isShutDown || capturePaused) return@post
+                        mainHandler.post {
+                            pollInFlight.set(false)
+                            if (!shizukuRecordingActive || isShutDown || recGen != recordingGeneration) return@post
+                            if (batch.isNotEmpty() && !capturePaused && !wasPausedBeforeDrain) {
                                 val (curW, curH) = TaskStore.screenSize(service)
                                 val rot = currentDisplayRotation()
                                 for (line in batch.lineSequence()) {
@@ -3065,10 +2954,10 @@ class OverlayController(
                                     recordGesture(sp.x, sp.y, ep.x, ep.y, dur, delay, downTs, endTs)
                                 }
                             }
+                            if (shizukuRecordingActive && !isShutDown && recGen == recordingGeneration) {
+                                mainHandler.postDelayed(self, 120L)
+                            }
                         }
-                    }
-                    if (shizukuRecordingActive && !isShutDown) {
-                        mainHandler.postDelayed(this, 120L)
                     }
                 }
             }
@@ -3084,6 +2973,7 @@ class OverlayController(
         lp: WindowManager.LayoutParams,
         windowMgr: WindowManager
     ) {
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
         var downX = 0f
         var downY = 0f
         var initX = 0
@@ -3091,6 +2981,7 @@ class OverlayController(
         handle.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    activePointerId = ev.getPointerId(0)
                     downX = ev.rawX
                     downY = ev.rawY
                     initX = lp.x
@@ -3098,12 +2989,25 @@ class OverlayController(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (activePointerId == MotionEvent.INVALID_POINTER_ID || ev.findPointerIndex(activePointerId) != 0) {
+                        return@setOnTouchListener true
+                    }
                     val (sw, sh) = TaskStore.screenSize(service)
                     val tw = target.width.coerceAtLeast(UiKit.dp(service, 240))
                     val th = target.height.coerceAtLeast(UiKit.dp(service, 44))
                     lp.x = (initX + ev.rawX - downX).roundToInt().coerceIn(0, (sw - tw).coerceAtLeast(0))
                     lp.y = (initY + ev.rawY - downY).roundToInt().coerceIn(0, (sh - th).coerceAtLeast(0))
                     runCatching { if (target.isAttachedToWindow) windowMgr.updateViewLayout(target, lp) }
+                    true
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (ev.getPointerId(ev.actionIndex) == activePointerId) {
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     true
                 }
                 else -> true
@@ -3130,9 +3034,12 @@ class OverlayController(
         recorderWm = null
         barView?.let { safeRemove(it) }
         canvasView?.let { safeRemove(it) }
-        touchIndicatorView?.visibility = View.GONE
         if (controlBarView == null) {
+            touchIndicatorView?.let { safeRemove(it) }
+            touchIndicatorView = null
             unregisterDisplayListener()
+        } else {
+            touchIndicatorView?.visibility = View.GONE
         }
         if (hadRecorder) {
             onOverlayStateChanged()
