@@ -437,7 +437,7 @@ class TaskEditorActivity : Activity() {
                 Toast.makeText(this, boundsErr, Toast.LENGTH_LONG).show()
                 return@makeIosPrimaryCta
             }
-            if (!persistTask()) return@makeIosPrimaryCta
+            if (!persistTask(setAsActive = true)) return@makeIosPrimaryCta
             val svc = ClickerAccessibilityService.instance
             if (svc == null) {
                 Toast.makeText(this, "已保存并设为当前方案，但尚未开启无障碍服务", Toast.LENGTH_SHORT).show()
@@ -578,7 +578,7 @@ class TaskEditorActivity : Activity() {
         return parsed.value
     }
 
-    private fun persistTask(): Boolean {
+    private fun persistTask(setAsActive: Boolean = isNewTask): Boolean {
         val loopVal = validateLoopCount() ?: return false
         val (curW, curH) = TaskStore.screenSize(this)
         task.name = etName.text.toString().trim().ifEmpty { "未命名方案" }
@@ -588,7 +588,9 @@ class TaskEditorActivity : Activity() {
             task.refHeight = curH
         }
         TaskStore.upsertTask(this, task)
-        TaskStore.setActiveTaskId(this, task.id)
+        if (setAsActive) {
+            TaskStore.setActiveTaskId(this, task.id)
+        }
         ClickerAccessibilityService.instance?.refreshOverlayTask(task)
         isNewTask = false
         initialSnapshot = buildContentSnapshot(task.name, task.loopCount.toString(), task.actions)

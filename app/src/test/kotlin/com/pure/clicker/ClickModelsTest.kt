@@ -391,4 +391,12 @@ class ClickModelsTest {
         val thirdCopy = com.pure.clicker.data.TaskStore.nextDuplicateName("连招A (副本 2)", setOf("连招A", "连招A (副本)", "连招A (副本 2)"))
         assertEquals("连招A (副本 3)", thirdCopy)
     }
+
+    @Test
+    fun planCardTapSwitchesFirstThenOpensEditorOnSecondTap() {
+        // 1st tap on a non-current plan switches active task
+        assertEquals(MainActivity.PlanCardTapAction.SWITCH_ACTIVE, MainActivity.resolvePlanCardTap(isCurrentlyActive = false))
+        // 2nd tap (now current task) opens editor
+        assertEquals(MainActivity.PlanCardTapAction.OPEN_EDITOR, MainActivity.resolvePlanCardTap(isCurrentlyActive = true))
+    }
 }

@@ -19,6 +19,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
@@ -58,6 +59,8 @@ class MainActivity : Activity() {
     private lateinit var plansTabContainer: View
     private lateinit var plansListContainer: LinearLayout
     private lateinit var plansCountSubtitleTv: TextView
+    private var plansScrollView: ScrollView? = null
+    private var lastEditorLaunchAtMs: Long = 0L
 
     private lateinit var statusDotView: View
     private lateinit var statusTextTv: TextView
@@ -494,7 +497,7 @@ class MainActivity : Activity() {
                 val cur = (if (svc?.isOverlayShowing == true) svc.currentOverlayTask else null)
                     ?: TaskStore.getActiveTask(this@MainActivity)
                 if (cur != null) {
-                    openActivityAnimated(Intent(this@MainActivity, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, cur.id))
+                    openTaskEditor(cur.id)
                 } else {
                     launchBlankDraftFromMain()
                 }
@@ -689,6 +692,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(columnWidth, 0, 1f)
             addView(plansListContainer)
         }
+        plansScrollView = scroll
 
         root.addView(header)
         root.addView(scroll)
@@ -697,6 +701,7 @@ class MainActivity : Activity() {
 
     private fun renderPlansList() {
         if (!::plansListContainer.isInitialized) return
+        val prevScrollY = plansScrollView?.scrollY ?: 0
         plansListContainer.removeAllViews()
         val (sw, sh) = TaskStore.screenSize(this)
         val isLandscape = sw > sh
@@ -705,7 +710,7 @@ class MainActivity : Activity() {
         val overlayTaskId = if (svc?.isOverlayShowing == true) svc.currentOverlayTask?.id else null
         val activeId = overlayTaskId ?: TaskStore.getActiveTask(this)?.id
         val apkSizeKb = runCatching { File(applicationInfo.sourceDir).length() / 1024.0 }.getOrDefault(0.0)
-        plansCountSubtitleTv.text = String.format(Locale.US, "共 %d 个方案 · 纯净安装包 %.0f KB", tasks.size, apkSizeKb)
+        plansCountSubtitleTv.text = String.format(Locale.US, "共 %d 个方案 · %.0f KB · 点卡片切换，再点进编辑", tasks.size, apkSizeKb)
 
         val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
         if (tasks.isEmpty()) {
@@ -738,14 +743,13 @@ class MainActivity : Activity() {
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { bottomMargin = UiKit.dp(this@MainActivity, 10) }
+                    UiKit.attachPressBounce(this, pressedScale = 0.985f)
+                    setOnClickListener { handlePlanCardTap(task, isSelected) }
                 }
 
                 val topRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setOnClickListener {
-                        openActivityAnimated(Intent(this@MainActivity, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, task.id))
-                    }
                 }
                 val firstType = task.actions.firstOrNull()?.type ?: ActionType.SINGLE_CLICK
                 val (iconType, iconTint, iconBg) = AppleIconView.forActionType(firstType)
@@ -836,6 +840,15 @@ class MainActivity : Activity() {
 
                 topRow.addView(badge)
                 topRow.addView(textCol)
+                if (isSelected) {
+                    val chev = AppleIconView(this, AppleIconType.CHEVRON_RIGHT, UiKit.IOS_BLUE, 2.0f)
+                    topRow.addView(
+                        chev,
+                        LinearLayout.LayoutParams(UiKit.dp(this, 14), UiKit.dp(this, 14)).apply {
+                            marginStart = UiKit.dp(this@MainActivity, 6)
+                        }
+                    )
+                }
 
                 val btnRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -887,7 +900,7 @@ class MainActivity : Activity() {
                     }
                 })
                 btnRow.addView(pill("编辑", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
-                    openActivityAnimated(Intent(this, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, task.id))
+                    openTaskEditor(task.id)
                 })
                 btnRow.addView(pill("定时", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
                     if (task.actions.isEmpty()) {
@@ -954,6 +967,44 @@ class MainActivity : Activity() {
         utilRow.addView(TextView(this).apply { text = "·"; setTextColor(UiKit.IOS_TEXT_TERTIARY) })
         utilRow.addView(utilLink("关于与构建指纹") { BuildInfo.showAboutDialog(this) })
         plansListContainer.addView(utilRow)
+        if (prevScrollY > 0) {
+            plansScrollView?.post { plansScrollView?.scrollTo(0, prevScrollY) }
+        }
+    }
+
+    private fun openTaskEditor(taskId: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastEditorLaunchAtMs < 450L) return
+        lastEditorLaunchAtMs = now
+        openActivityAnimated(Intent(this, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, taskId))
+    }
+
+    private fun handlePlanCardTap(task: ClickTask, isSelected: Boolean) {
+        when (resolvePlanCardTap(isSelected)) {
+            PlanCardTapAction.OPEN_EDITOR -> openTaskEditor(task.id)
+            PlanCardTapAction.SWITCH_ACTIVE -> {
+                val svc = ClickerAccessibilityService.instance
+                if (svc?.isRecording == true) {
+                    Toast.makeText(this, "当前正在手势录制中，请先完成或取消录制", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                TaskStore.setActiveTaskId(this, task.id)
+                if (svc?.isOverlayShowing == true) {
+                    val wasActive = svc.isTaskRunning || svc.isTaskPaused
+                    val ok = svc.showTaskOverlay(task)
+                    val msg = when {
+                        !ok -> "已切换当前方案「${task.name}」，但浮窗键位刷新失败"
+                        wasActive -> "已停止原任务并切换为「${task.name}」键位，再点一次进编辑"
+                        else -> "已切换为「${task.name}」键位，再点一次进编辑"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "已切换当前方案「${task.name}」，再点一次进编辑", Toast.LENGTH_SHORT).show()
+                }
+                refreshActivePlanCard()
+                renderPlansList()
+            }
+        }
     }
 
     private fun buildFloatingCapsuleDock(isLandscape: Boolean): LinearLayout {
@@ -1649,7 +1700,15 @@ class MainActivity : Activity() {
         }
     }
 
+    enum class PlanCardTapAction {
+        SWITCH_ACTIVE,
+        OPEN_EDITOR
+    }
+
     companion object {
         private const val STATE_ACTIVE_TAB = "state_active_tab"
+
+        fun resolvePlanCardTap(isCurrentlyActive: Boolean): PlanCardTapAction =
+            if (isCurrentlyActive) PlanCardTapAction.OPEN_EDITOR else PlanCardTapAction.SWITCH_ACTIVE
     }
 }
