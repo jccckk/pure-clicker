@@ -275,9 +275,9 @@ class ClickModelsTest {
     @Test
     fun computeRecorderBarWidthPxFitsLandscapeAndPortrait() {
         val landW = OverlayController.computeRecorderBarWidthPx(1600, isLandscape = true, density = 1.5f)
-        assertTrue("landW=$landW should fit cleanly inside 1600px", landW in 600..900)
+        assertTrue("landW=$landW should fit generously inside 1600px", landW in 900..1300)
         val portW = OverlayController.computeRecorderBarWidthPx(1080, isLandscape = false, density = 3.0f)
-        assertEquals(1080 - 72, portW)
+        assertEquals(1080 - 60, portW)
     }
 
     @Test

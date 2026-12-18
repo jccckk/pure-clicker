@@ -190,6 +190,7 @@ class OverlayController(
     private var recorderCanvas: View? = null
     private var recorderBar: View? = null
     private var recorderBarParams: WindowManager.LayoutParams? = null
+    private var recorderBarOrientationUpdater: ((Boolean) -> Unit)? = null
     private var recorderWm: WindowManager? = null
     private var savedTaskBeforeRecord: ClickTask? = null
     private var savedBlankDraftBeforeRecord: Boolean = false
@@ -315,10 +316,11 @@ class OverlayController(
         val recLp = recorderBarParams
         val recMgr = recorderWm
         if (recBar != null && recLp != null && recMgr != null && (changed || force)) {
+            recorderBarOrientationUpdater?.invoke(landscape)
             val newRecW = computeRecorderBarWidthPx(sw, landscape, service.resources.displayMetrics.density)
             recLp.width = newRecW
             recLp.x = ((sw - newRecW) / 2).coerceAtLeast(0)
-            recLp.y = UiKit.dp(service, if (landscape) 12 else 42).coerceIn(0, (sh - UiKit.dp(service, 60)).coerceAtLeast(0))
+            recLp.y = UiKit.dp(service, if (landscape) 14 else 42).coerceIn(0, (sh - UiKit.dp(service, 100)).coerceAtLeast(0))
             runCatching { if (recBar.isAttachedToWindow) recMgr.updateViewLayout(recBar, recLp) }
         }
 
@@ -2674,35 +2676,46 @@ class OverlayController(
         val modeTag = if (shizukuPassThrough) "穿透录制" else "触控录制"
 
         val statusDot = View(ctx).apply {
-            val sz = UiKit.dp(ctx, 8)
+            val sz = UiKit.dp(ctx, 11)
             layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
-                marginEnd = UiKit.dp(ctx, 7)
+                marginEnd = UiKit.dp(ctx, 9)
             }
         }
         val statusTv = TextView(ctx).apply {
-            textSize = 11.5f
+            textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val statusRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(statusDot)
+            addView(statusTv)
+        }
+
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
 
         val bar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            val ph = UiKit.dp(ctx, 10)
-            val pv = UiKit.dp(ctx, 7)
-            setPadding(ph, pv, ph, pv)
+            elevation = UiKit.dpF(ctx, 8f)
         }
-        statusTv.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
 
         lateinit var pauseResumeBtn: TextView
         lateinit var undoBtn: TextView
+        lateinit var saveBtn: TextView
+        lateinit var cancelBtn: TextView
 
         fun refreshRecorderBarVisuals(lastActionLabel: String? = null) {
             val count = recordedActions.size
             val borderColor = if (capturePaused) UiKit.ACCENT_AMBER else UiKit.ACCENT_RED
-            bar.background = UiKit.roundedBg(0xEE0F172A.toInt(), UiKit.dpF(ctx, 15f), UiKit.dp(ctx, 1), borderColor)
+            bar.background = UiKit.roundedBg(0xF20F172A.toInt(), UiKit.dpF(ctx, 20f), UiKit.dp(ctx, 2), borderColor)
             statusDot.background = UiKit.circleBg(if (capturePaused) UiKit.ACCENT_AMBER else UiKit.ACCENT_RED)
             statusTv.text = when {
                 capturePaused && count == 0 -> "待命穿透 · 切到目标页面后点「开始」"
@@ -2778,7 +2791,8 @@ class OverlayController(
             }
         }
 
-        pauseResumeBtn = UiKit.makePillButton(ctx, if (capturePaused) "开始" else "暂停", UiKit.ACCENT_AMBER, Color.WHITE, textSizeSp = 11.5f, padH = 8, padV = 5) {
+        val btnMinH = UiKit.dp(ctx, 42)
+        pauseResumeBtn = UiKit.makePillButton(ctx, if (capturePaused) "开始" else "暂停", UiKit.ACCENT_AMBER, Color.WHITE, textSizeSp = 14f, padH = 15, padV = 10) {
             val nowWall = System.currentTimeMillis()
             val nowElapsed = android.os.SystemClock.elapsedRealtime()
             capturePaused = !capturePaused
@@ -2800,13 +2814,12 @@ class OverlayController(
             }
             refreshRecorderBarVisuals()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = UiKit.dp(ctx, 6) }
+            minHeight = btnMinH
+            minimumHeight = btnMinH
+            background = UiKit.roundedBg(UiKit.ACCENT_AMBER, UiKit.dpF(ctx, 99f))
         }
 
-        undoBtn = UiKit.makePillButton(ctx, "撤销", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 11.5f, padH = 8, padV = 5) {
+        undoBtn = UiKit.makePillButton(ctx, "撤销", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 14f, padH = 15, padV = 10) {
             if (recordedActions.isNotEmpty()) {
                 recordedActions.removeAt(recordedActions.lastIndex)
                 if (recordedEndTimes.isNotEmpty()) {
@@ -2819,13 +2832,12 @@ class OverlayController(
                 refreshRecorderBarVisuals()
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = UiKit.dp(ctx, 5) }
+            minHeight = btnMinH
+            minimumHeight = btnMinH
+            background = UiKit.roundedBg(UiKit.BG_SURFACE, UiKit.dpF(ctx, 99f))
         }
 
-        val saveBtn = UiKit.makePillButton(ctx, "完成保存", UiKit.ACCENT_GREEN, Color.WHITE, textSizeSp = 11.5f, padH = 9, padV = 5) {
+        saveBtn = UiKit.makePillButton(ctx, "完成保存", UiKit.ACCENT_GREEN, Color.WHITE, textSizeSp = 14f, padH = 16, padV = 10) {
             if (recordedActions.isEmpty()) {
                 Toast.makeText(
                     service,
@@ -2847,33 +2859,86 @@ class OverlayController(
             )
             onComplete(task)
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = UiKit.dp(ctx, 5) }
+            minHeight = btnMinH
+            minimumHeight = btnMinH
+            background = UiKit.roundedBg(UiKit.ACCENT_GREEN, UiKit.dpF(ctx, 99f))
         }
 
-        val cancelBtn = UiKit.makePillButton(ctx, "取消", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 11.5f, padH = 8, padV = 5) {
+        cancelBtn = UiKit.makePillButton(ctx, "取消", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 14f, padH = 15, padV = 10) {
             val prev = savedTaskBeforeRecord
             val prevBlank = savedBlankDraftBeforeRecord
             dismissRecorder()
             if (prev != null) showTask(prev, isBlankDraft = prevBlank)
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = UiKit.dp(ctx, 5) }
+            minHeight = btnMinH
+            minimumHeight = btnMinH
+            background = UiKit.roundedBg(UiKit.BG_SURFACE, UiKit.dpF(ctx, 99f))
         }
 
-        bar.addView(statusDot)
-        bar.addView(statusTv)
-        bar.addView(pauseResumeBtn)
-        bar.addView(undoBtn)
-        bar.addView(saveBtn)
-        bar.addView(cancelBtn)
+        btnRow.addView(pauseResumeBtn)
+        btnRow.addView(undoBtn)
+        btnRow.addView(saveBtn)
+        btnRow.addView(cancelBtn)
+        bar.addView(statusRow)
+        bar.addView(btnRow)
+
+        fun applyRecorderBarLayout(landscape: Boolean) {
+            bar.orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            bar.gravity = if (landscape) Gravity.CENTER_VERTICAL else Gravity.START
+            val ph = UiKit.dp(ctx, if (landscape) 16 else 14)
+            val pv = UiKit.dp(ctx, 12)
+            bar.setPadding(ph, pv, ph, pv)
+            statusTv.textSize = if (landscape) 14.5f else 14f
+            if (landscape) {
+                statusRow.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = UiKit.dp(ctx, 10)
+                }
+                btnRow.layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                val gap = UiKit.dp(ctx, 8)
+                val padH = UiKit.dp(ctx, 15)
+                val padHSave = UiKit.dp(ctx, 16)
+                val padV = UiKit.dp(ctx, 10)
+                listOf(pauseResumeBtn, undoBtn, saveBtn, cancelBtn).forEachIndexed { idx, btn ->
+                    btn.textSize = 14f
+                    btn.setPadding(if (btn === saveBtn) padHSave else padH, padV, if (btn === saveBtn) padHSave else padH, padV)
+                    btn.layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { if (idx > 0) marginStart = gap }
+                }
+            } else {
+                statusRow.layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                btnRow.layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = UiKit.dp(ctx, 10) }
+                val gap = UiKit.dp(ctx, 7)
+                val padH = UiKit.dp(ctx, 6)
+                val padV = UiKit.dp(ctx, 10)
+                val weights = floatArrayOf(1f, 1f, 1.45f, 1f)
+                listOf(pauseResumeBtn, undoBtn, saveBtn, cancelBtn).forEachIndexed { idx, btn ->
+                    btn.textSize = 13.5f
+                    btn.setPadding(padH, padV, padH, padV)
+                    btn.layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        weights[idx]
+                    ).apply { if (idx > 0) marginStart = gap }
+                }
+            }
+            bar.requestLayout()
+        }
 
         val (sw, sh) = TaskStore.screenSize(service)
         val isLandscape = sw > sh
+        applyRecorderBarLayout(isLandscape)
+        recorderBarOrientationUpdater = { land -> applyRecorderBarLayout(land) }
         val barWidth = computeRecorderBarWidthPx(sw, isLandscape, service.resources.displayMetrics.density)
         val barLp = makeRecorderParams(
             type = targetType,
@@ -2883,11 +2948,8 @@ class OverlayController(
             fullscreen = false
         ).apply {
             x = (sw - barWidth) / 2
-            y = UiKit.dp(ctx, if (isLandscape) 12 else 42)
+            y = UiKit.dp(ctx, if (isLandscape) 14 else 42)
         }
-
-        // Allow dragging the recording bar out of the way of game buttons
-        makeRecorderBarDraggable(statusTv, bar, barLp, targetWm)
 
         if (!shizukuPassThrough) {
             val captureView = GestureCaptureCanvasView(ctx) { sx, sy, ex, ey, dur, delay ->
@@ -2922,6 +2984,8 @@ class OverlayController(
         }
 
         val barTargetWm = recorderWm ?: targetWm
+        var attachedBarLp = barLp
+        var attachedBarWm = barTargetWm
         try {
             barTargetWm.addView(bar, barLp)
             recordAttachedWindow(bar, barTargetWm)
@@ -2934,11 +2998,16 @@ class OverlayController(
                 y = barLp.y
             }
             if (safeAdd(bar, fallbackLp)) {
-                recorderWm = lookupWindowManager(bar) ?: wm()
+                attachedBarWm = lookupWindowManager(bar) ?: wm()
+                attachedBarLp = fallbackLp
+                recorderWm = attachedBarWm
                 recorderBar = bar
                 recorderBarParams = fallbackLp
             }
         }
+        // Allow dragging from the status area or empty bar background cleanly
+        makeRecorderBarDraggable(statusRow, bar, attachedBarLp, attachedBarWm)
+        makeRecorderBarDraggable(bar, bar, attachedBarLp, attachedBarWm)
 
         refreshRecorderBarVisuals()
         lastObservedLandscape = isLandscape
@@ -3036,6 +3105,7 @@ class OverlayController(
         val canvasView = recorderCanvas
         recorderBar = null
         recorderBarParams = null
+        recorderBarOrientationUpdater = null
         recorderCanvas = null
         recorderWm = null
         barView?.let { safeRemove(it) }
@@ -3175,12 +3245,12 @@ class OverlayController(
 
         fun computeRecorderBarWidthPx(screenWidthPx: Int, isLandscape: Boolean, density: Float): Int {
             val d = density.coerceAtLeast(1f)
-            val marginPx = (24f * d).roundToInt()
-            val maxAvail = (screenWidthPx - marginPx).coerceAtLeast(240)
+            val marginPx = (20f * d).roundToInt()
+            val maxAvail = (screenWidthPx - marginPx).coerceAtLeast(260)
             return if (isLandscape) {
-                (screenWidthPx * 0.68f).roundToInt().coerceIn(
-                    (400f * d).roundToInt().coerceAtMost(maxAvail),
-                    (580f * d).roundToInt().coerceAtMost(maxAvail)
+                (screenWidthPx * 0.78f).roundToInt().coerceIn(
+                    (520f * d).roundToInt().coerceAtMost(maxAvail),
+                    (740f * d).roundToInt().coerceAtMost(maxAvail)
                 )
             } else {
                 maxAvail
