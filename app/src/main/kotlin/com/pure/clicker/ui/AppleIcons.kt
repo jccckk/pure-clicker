@@ -48,18 +48,18 @@ class AppleIconView(
     context: Context,
     private var iconType: AppleIconType,
     private var tintColor: Int = UiKit.IOS_TEXT_PRIMARY,
-    private var strokeWidthDp: Float = 1.9f
+    private var strokeWidthDp: Float = 2.05f
 ) : View(context) {
 
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
         style = Paint.Style.FILL
     }
-    private val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
@@ -87,7 +87,7 @@ class AppleIconView(
         val s = minOf(w, h) / 24f // normalized 24x24 SF grid
 
         strokePaint.color = tintColor
-        strokePaint.strokeWidth = UiKit.dpF(context, strokeWidthDp)
+        strokePaint.strokeWidth = UiKit.dpF(context, strokeWidthDp.coerceAtLeast(1.85f))
         fillPaint.color = tintColor
 
         when (iconType) {

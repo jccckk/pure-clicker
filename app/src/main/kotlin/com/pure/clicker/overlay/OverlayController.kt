@@ -399,11 +399,11 @@ class OverlayController(
         }
 
         rail.background = UiKit.gradientPillBg(
-            0xF0131D32.toInt(),
-            0xEB0B1222.toInt(),
+            0xF5111B30.toInt(),
+            0xF20A1120.toInt(),
             UiKit.dpF(service, spec.outerCornerDp),
             UiKit.dp(service, 1),
-            0x3EFFFFFF
+            0x52FFFFFF
         )
         val padPx = UiKit.dp(service, spec.railPadDp)
         rail.setPadding(padPx, padPx, padPx, padPx)
@@ -779,7 +779,7 @@ class OverlayController(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             touchable = false
-        ).apply { alpha = 0.55f }
+        ).apply { alpha = 0.92f }
         safeAdd(v, lp)
         touchIndicatorView = v
     }
@@ -796,7 +796,7 @@ class OverlayController(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             touchable = false
-        ).apply { alpha = 0.55f }
+        ).apply { alpha = 0.92f }
         safeAdd(v, lp)
         swipeLinesView = v
     }
@@ -1072,8 +1072,8 @@ class OverlayController(
             iconType = foldToggleIcon(collapsed = false, horizontal = horizontal),
             label = "折叠",
             tileBgColor = Color.TRANSPARENT,
-            iconColor = 0xD4E2E8F0.toInt(),
-            labelColor = 0xC4CBD5E1.toInt()
+            iconColor = 0xFFEBF2FA.toInt(),
+            labelColor = 0xFFE2E8F0.toInt()
         ).apply {
             makeDraggable(this, rail, lp, onClick = {
                 collapsedByRun = false

@@ -13,12 +13,9 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
-import android.widget.FrameLayout
-import android.widget.TextView
 import com.pure.clicker.model.Point2D
 import com.pure.clicker.ui.UiKit
 import kotlin.math.atan2
@@ -28,46 +25,117 @@ import kotlin.math.sin
 
 /**
  * Circular draggable target point (for single/double/long/multi/swipe start & end).
+ * Drawn directly with crisp anti-aliased vector rings, subtle crosshair notches, and
+ * outline-backed subpixel numerals for maximum sharpness on both light and dark screens.
  */
 @SuppressLint("ViewConstructor")
 class TargetPointView(
     context: Context,
-    label: String,
+    private var label: String,
     private val accentColor: Int,
     sizePx: Int
-) : FrameLayout(context) {
+) : View(context) {
 
-    private val ringView: View
-    private val labelView: TextView
+    private var currentSizePx: Int = sizePx
+
+    private val backFillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val tintFillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val outerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val innerHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0xAAFFFFFF.toInt()
+    }
+    private val textStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+        color = 0xD90B1222.toInt()
+    }
+    private val textFillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        style = Paint.Style.FILL
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+        color = Color.WHITE
+    }
 
     init {
-        ringView = View(context)
-        labelView = TextView(context).apply {
-            text = label
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setShadowLayer(3f, 0f, 1f, Color.BLACK)
-        }
-        addView(ringView)
-        addView(labelView)
         updateSize(sizePx)
     }
 
     fun updateSize(sizePx: Int) {
-        val density = context.resources.displayMetrics.density
-        val sizeDp = (sizePx / density).coerceIn(24f, 64f)
-        val stroke = (sizeDp * 0.056f * density).toInt().coerceAtLeast(2)
-        val fill = (accentColor and 0x00FFFFFF) or 0x55000000
-        ringView.background = UiKit.circleBg(fill, stroke, accentColor)
-        ringView.layoutParams = LayoutParams(sizePx, sizePx)
-        labelView.textSize = (sizeDp * 0.27f).coerceIn(8.5f, 16f)
-        labelView.layoutParams = LayoutParams(sizePx, sizePx)
-        requestLayout()
+        currentSizePx = sizePx.coerceAtLeast(16)
+        invalidate()
     }
 
     fun setLabel(text: String) {
-        labelView.text = text
+        if (label != text) {
+            label = text
+            invalidate()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat().takeIf { it > 0f } ?: currentSizePx.toFloat()
+        val h = height.toFloat().takeIf { it > 0f } ?: currentSizePx.toFloat()
+        val cx = w / 2f
+        val cy = h / 2f
+        val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+        val sizeDp = (minOf(w, h) / density).coerceIn(24f, 64f)
+
+        val ringStroke = (sizeDp * 0.056f * density).coerceIn(UiKit.dpF(context, 1.8f), UiKit.dpF(context, 3.2f))
+        val r = (minOf(w, h) / 2f - ringStroke * 0.75f).coerceAtLeast(4f)
+        val accentRgb = accentColor and 0x00FFFFFF
+
+        // Crisp translucent dark backing + vibrant accent glass fill so white digits pop over any game/page
+        backFillPaint.color = 0x620B1324
+        canvas.drawCircle(cx, cy, r, backFillPaint)
+
+        tintFillPaint.color = accentRgb or 0xA8000000.toInt()
+        canvas.drawCircle(cx, cy, r, tintFillPaint)
+
+        // Inner crisp white specular hairline ring
+        innerHighlightPaint.strokeWidth = UiKit.dpF(context, 1.0f)
+        canvas.drawCircle(cx, cy, (r - ringStroke * 0.65f).coerceAtLeast(2f), innerHighlightPaint)
+
+        // Sharp outer accent ring + subtle precision center crosshair ticks
+        outerRingPaint.strokeWidth = ringStroke
+        outerRingPaint.color = accentColor
+        canvas.drawCircle(cx, cy, r, outerRingPaint)
+
+        val tickLen = (r * 0.14f).coerceIn(UiKit.dpF(context, 2.2f), UiKit.dpF(context, 4.2f))
+        outerRingPaint.strokeWidth = UiKit.dpF(context, 1.3f)
+        outerRingPaint.color = 0xCCFFFFFF.toInt()
+        canvas.drawLine(cx, cy - r + ringStroke * 0.5f, cx, cy - r + ringStroke * 0.5f + tickLen, outerRingPaint)
+        canvas.drawLine(cx, cy + r - ringStroke * 0.5f - tickLen, cx, cy + r - ringStroke * 0.5f, outerRingPaint)
+        canvas.drawLine(cx - r + ringStroke * 0.5f, cy, cx - r + ringStroke * 0.5f + tickLen, cy, outerRingPaint)
+        canvas.drawLine(cx + r - ringStroke * 0.5f - tickLen, cy, cx + r - ringStroke * 0.5f, cy, outerRingPaint)
+
+        // Razor-sharp outline-backed numeral (auto-fit so multi-char tags like "2长"/"3-1" never clip)
+        val baseSp = (sizeDp * 0.30f).coerceIn(9.5f, 17.5f)
+        var textPx = baseSp * density
+        textFillPaint.textSize = textPx
+        val maxTextW = r * 1.62f
+        val measured = textFillPaint.measureText(label)
+        if (measured > maxTextW && measured > 0f) {
+            textPx = (textPx * (maxTextW / measured)).coerceAtLeast(8.5f * density)
+            textFillPaint.textSize = textPx
+        }
+        textStrokePaint.textSize = textPx
+        textStrokePaint.strokeWidth = (textPx * 0.17f).coerceIn(UiKit.dpF(context, 1.8f), UiKit.dpF(context, 3.0f))
+
+        val fm = textFillPaint.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(label, cx, baseline, textStrokePaint)
+        canvas.drawText(label, cx, baseline, textFillPaint)
     }
 }
 
@@ -83,28 +151,49 @@ class AreaTargetView(
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = (accentColor and 0x00FFFFFF) or 0x2E000000
+        color = (accentColor and 0x00FFFFFF) or 0x3D000000
+    }
+    private val borderCasingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0x770B1222
+        strokeWidth = UiKit.dpF(context, 3.6f)
+        strokeCap = Paint.Cap.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(UiKit.dpF(context, 8f), UiKit.dpF(context, 5f)), 0f)
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = accentColor
-        strokeWidth = UiKit.dpF(context, 2.2f)
-        pathEffect = DashPathEffect(floatArrayOf(16f, 10f), 0f)
+        strokeWidth = UiKit.dpF(context, 2.3f)
+        strokeCap = Paint.Cap.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(UiKit.dpF(context, 8f), UiKit.dpF(context, 5f)), 0f)
     }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = UiKit.dpF(context, 12f)
+    private val textStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = UiKit.dpF(context, 2.4f)
+        color = 0xD90B1222.toInt()
+        textSize = UiKit.dpF(context, 13f)
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
-        setShadowLayer(3f, 0f, 1f, Color.BLACK)
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        color = Color.WHITE
+        textSize = UiKit.dpF(context, 13f)
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val pad = borderPaint.strokeWidth
-        canvas.drawRoundRect(pad, pad, width - pad, height - pad, 16f, 16f, fillPaint)
-        canvas.drawRoundRect(pad, pad, width - pad, height - pad, 16f, 16f, borderPaint)
-        canvas.drawText(label, width / 2f, height / 2f + textPaint.textSize * 0.35f, textPaint)
+        val pad = borderCasingPaint.strokeWidth
+        val corner = UiKit.dpF(context, 12f)
+        canvas.drawRoundRect(pad, pad, width - pad, height - pad, corner, corner, fillPaint)
+        canvas.drawRoundRect(pad, pad, width - pad, height - pad, corner, corner, borderCasingPaint)
+        canvas.drawRoundRect(pad, pad, width - pad, height - pad, corner, corner, borderPaint)
+        val fm = textPaint.fontMetrics
+        val baseline = height / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(label, width / 2f, baseline, textStrokePaint)
+        canvas.drawText(label, width / 2f, baseline, textPaint)
     }
 }
 
@@ -117,10 +206,18 @@ class SwipeLinesOverlayView(context: Context) : View(context) {
 
     private var segments: List<SwipeSegment> = emptyList()
 
+    private val lineCasingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0x880B1222.toInt()
+        strokeWidth = UiKit.dpF(context, 4.6f)
+        strokeCap = Paint.Cap.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(UiKit.dpF(context, 9f), UiKit.dpF(context, 5.5f)), 0f)
+    }
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = UiKit.dpF(context, 3f)
-        pathEffect = DashPathEffect(floatArrayOf(18f, 10f), 0f)
+        strokeWidth = UiKit.dpF(context, 2.8f)
+        strokeCap = Paint.Cap.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(UiKit.dpF(context, 9f), UiKit.dpF(context, 5.5f)), 0f)
     }
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -136,10 +233,11 @@ class SwipeLinesOverlayView(context: Context) : View(context) {
         for (seg in segments) {
             linePaint.color = seg.color
             arrowPaint.color = seg.color
+            canvas.drawLine(seg.x1, seg.y1, seg.x2, seg.y2, lineCasingPaint)
             canvas.drawLine(seg.x1, seg.y1, seg.x2, seg.y2, linePaint)
 
             val angle = atan2((seg.y2 - seg.y1).toDouble(), (seg.x2 - seg.x1).toDouble())
-            val headLen = UiKit.dpF(context, 13f)
+            val headLen = UiKit.dpF(context, 13.5f)
             val path = Path().apply {
                 moveTo(seg.x2, seg.y2)
                 lineTo(
@@ -273,12 +371,17 @@ class GestureCaptureCanvasView(
         strokeWidth = UiKit.dpF(context, 3.5f)
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xCC38BDF8.toInt()
+        color = 0xE60284C7.toInt()
         style = Paint.Style.FILL
     }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val dotRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = UiKit.dpF(context, 12f)
+        style = Paint.Style.STROKE
+        strokeWidth = UiKit.dpF(context, 1.8f)
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        color = Color.WHITE
+        textSize = UiKit.dpF(context, 13f)
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
@@ -363,7 +466,9 @@ class GestureCaptureCanvasView(
             }
             // Draw start circle & step number ON TOP of swipe trail so digits stay crisp and unobstructed
             canvas.drawCircle(sx, sy, r, dotPaint)
-            canvas.drawText("${idx + 1}", sx, sy + labelPaint.textSize * 0.35f, labelPaint)
+            canvas.drawCircle(sx, sy, r, dotRimPaint)
+            val fm = labelPaint.fontMetrics
+            canvas.drawText("${idx + 1}", sx, sy - (fm.ascent + fm.descent) / 2f, labelPaint)
         }
         if (active) {
             val sx = downX - ox
@@ -404,25 +509,25 @@ class SidebarIconButton(
     private var iconType: SidebarIconType,
     private var label: String,
     private var tileBgColor: Int = Color.TRANSPARENT,
-    private var iconColor: Int = 0xFFF1F5F9.toInt(),
-    private var labelColor: Int = 0xFFE2E8F0.toInt()
+    private var iconColor: Int = Color.WHITE,
+    private var labelColor: Int = 0xFFF1F5F9.toInt()
 ) : View(context) {
 
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val glassSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply { style = Paint.Style.FILL }
+    private val glassSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply { style = Paint.Style.FILL }
     private val glassRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = UiKit.dpF(context, 1.1f)
+        strokeWidth = UiKit.dpF(context, 1.2f)
     }
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        strokeWidth = UiKit.dpF(context, 1.65f)
+        strokeWidth = UiKit.dpF(context, 1.78f)
     }
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = UiKit.dpF(context, 10f)
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply { style = Paint.Style.FILL }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        textSize = UiKit.dpF(context, 10.2f)
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
@@ -579,10 +684,10 @@ class SidebarIconButton(
         }
         strokePaint.color = iconColor
         strokePaint.strokeWidth = when (iconType) {
-            SidebarIconType.SETTINGS -> (1.42f * s).coerceAtLeast(1.15f) * u
+            SidebarIconType.SETTINGS -> (1.58f * s).coerceAtLeast(1.30f) * u
             SidebarIconType.FOLD_UP, SidebarIconType.UNFOLD_DOWN,
-            SidebarIconType.FOLD_LEFT, SidebarIconType.UNFOLD_RIGHT -> (1.60f * s).coerceAtLeast(1.30f) * u
-            else -> (1.58f * s).coerceAtLeast(1.25f) * u
+            SidebarIconType.FOLD_LEFT, SidebarIconType.UNFOLD_RIGHT -> (1.75f * s).coerceAtLeast(1.42f) * u
+            else -> (1.75f * s).coerceAtLeast(1.40f) * u
         }
         fillPaint.color = iconColor
         textPaint.color = labelColor

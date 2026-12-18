@@ -206,8 +206,8 @@ class TestActivity : Activity() {
         }
         leftMetric.addView(TextView(this).apply {
             text = "已完成手势"
-            textSize = 12f
-            setTextColor(0xFF8E9BB0.toInt())
+            textSize = 12.5f
+            setTextColor(0xFFAAB8CC.toInt())
         })
         val leftValRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -224,7 +224,7 @@ class TestActivity : Activity() {
             text = " 次"
             textSize = if (isLandscape) 14f else 16f
             fontFeatureSettings = "tnum"
-            setTextColor(0xFF64748B.toInt())
+            setTextColor(0xFF8FA3BF.toInt())
             setPadding(UiKit.dp(this@TestActivity, 4), 0, 0, UiKit.dp(this@TestActivity, 4))
         }
         leftValRow.addView(tvCountMain)
@@ -240,8 +240,8 @@ class TestActivity : Activity() {
         }
         rightMetric.addView(TextView(this).apply {
             text = "实时频率"
-            textSize = 12f
-            setTextColor(0xFF8E9BB0.toInt())
+            textSize = 12.5f
+            setTextColor(0xFFAAB8CC.toInt())
         })
         val rightValRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -258,7 +258,7 @@ class TestActivity : Activity() {
         rightValRow.addView(TextView(this).apply {
             text = "次/秒"
             textSize = 13f
-            setTextColor(0xFF8E9BB0.toInt())
+            setTextColor(0xFFAAB8CC.toInt())
             setPadding(UiKit.dp(this@TestActivity, 4), 0, 0, UiKit.dp(this@TestActivity, 5))
         })
         rightMetric.addView(rightValRow)
@@ -275,8 +275,8 @@ class TestActivity : Activity() {
 
         tvMicroTelemetry = TextView(this).apply {
             text = "坐标: (0, 0) · 按下: 0 ms · 间隔: 0 ms · 最近: 等待点击"
-            textSize = 11.5f
-            setTextColor(0xFF7B8CA6.toInt())
+            textSize = 12f
+            setTextColor(0xFF9FB0C8.toInt())
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setPadding(UiKit.dp(this@TestActivity, 4), UiKit.dp(this@TestActivity, 4), UiKit.dp(this@TestActivity, 4), UiKit.dp(this@TestActivity, 6))

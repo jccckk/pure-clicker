@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -34,7 +35,7 @@ object UiKit {
     const val BG_SURFACE = 0xFF283548.toInt()
     const val BORDER = 0xFF334155.toInt()
     const val TEXT_PRIMARY = 0xFFF8FAFC.toInt()
-    const val TEXT_SECONDARY = 0xFF94A3B8.toInt()
+    const val TEXT_SECONDARY = 0xFFB0BDD1.toInt()
     const val ACCENT_BLUE = 0xFF3B82F6.toInt()
     const val ACCENT_CYAN = 0xFF06B6D4.toInt()
     const val ACCENT_GREEN = 0xFF22C55E.toInt()
@@ -42,15 +43,15 @@ object UiKit {
     const val ACCENT_RED = 0xFFEF4444.toInt()
     const val ACCENT_PURPLE = 0xFFA855F7.toInt()
 
-    // Apple iOS Light Design Tokens
-    const val IOS_BG = 0xFFF2F4F8.toInt()
+    // Apple iOS Light Design Tokens (High-Contrast Retina Crispness)
+    const val IOS_BG = 0xFFF2F5FA.toInt()
     const val IOS_CARD = 0xFFFFFFFF.toInt()
-    const val IOS_CARD_TINT = 0xFFF2F4F7.toInt()
-    const val IOS_SEPARATOR = 0xFFEAEFF5.toInt()
-    const val IOS_BORDER = 0xFFE4EAF2.toInt()
-    const val IOS_TEXT_PRIMARY = 0xFF111827.toInt()
-    const val IOS_TEXT_SECONDARY = 0xFF8E8E93.toInt()
-    const val IOS_TEXT_TERTIARY = 0xFFC7C7CC.toInt()
+    const val IOS_CARD_TINT = 0xFFECF1F8.toInt()
+    const val IOS_SEPARATOR = 0xFFDDE5F0.toInt()
+    const val IOS_BORDER = 0xFFD6E0EE.toInt()
+    const val IOS_TEXT_PRIMARY = 0xFF0F172A.toInt()
+    const val IOS_TEXT_SECONDARY = 0xFF5A6577.toInt()
+    const val IOS_TEXT_TERTIARY = 0xFF8A94A6.toInt()
     const val IOS_BLUE = 0xFF007AFF.toInt()
     const val IOS_BLUE_LIGHT = 0xFFEAF3FF.toInt()
     const val IOS_GREEN = 0xFF34C759.toInt()
@@ -67,6 +68,8 @@ object UiKit {
 
     fun applySystemBarAppearance(activity: Activity, lightBars: Boolean, barColor: Int) {
         val window = activity.window ?: return
+        // Force full 32-bit true-color surface to avoid 16-bit gradient banding
+        window.setFormat(PixelFormat.RGBA_8888)
         // Force PhoneWindow.installDecor() before touching insetsController (avoids Android 15 NPE before setContentView)
         val decor = window.decorView
         @Suppress("DEPRECATION")
@@ -129,7 +132,7 @@ object UiKit {
         elevationDp: Float = 4f
     ): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = roundedBg(IOS_CARD, dpF(context, radiusDp), dp(context, 1), 0xCCF0F4F9.toInt())
+        background = roundedBg(IOS_CARD, dpF(context, radiusDp), dp(context, 1), 0xFFDCE5F2.toInt())
         setPadding(dp(context, padH), dp(context, padV), dp(context, padH), dp(context, padV))
         applySoftShadow(this, elevationDp = elevationDp, shadowTint = 0xFF94A3B8.toInt())
     }
@@ -251,7 +254,8 @@ object UiKit {
             hint = hintText
             textSize = if (compact) 13.5f else 15f
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            setTextColor(0xFF4B5563.toInt())
+            setTextColor(0xFF1F2937.toInt())
+            fontFeatureSettings = "tnum"
             setHintTextColor(IOS_TEXT_TERTIARY)
             background = null
             if (isNumber) inputType = InputType.TYPE_CLASS_NUMBER

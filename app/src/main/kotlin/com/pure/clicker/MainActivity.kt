@@ -735,7 +735,7 @@ class MainActivity : Activity() {
                         UiKit.IOS_CARD,
                         UiKit.dpF(this@MainActivity, 20f),
                         UiKit.dp(this@MainActivity, if (isSelected) 2 else 1),
-                        if (isRunningThis) UiKit.IOS_GREEN else if (isSelected) UiKit.IOS_BLUE else 0xFFEAEFF6.toInt()
+                        if (isRunningThis) UiKit.IOS_GREEN else if (isSelected) UiKit.IOS_BLUE else 0xFFDCE5F2.toInt()
                     )
                     UiKit.applySoftShadow(this, elevationDp = if (isSelected) 6f else 3f, shadowTint = if (isSelected) 0xFF3B82F6.toInt() else 0xFF94A3B8.toInt())
                     val ph = UiKit.dp(this@MainActivity, 14)
@@ -1014,7 +1014,7 @@ class MainActivity : Activity() {
         val dock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = UiKit.roundedBg(0xF8FFFFFF.toInt(), UiKit.dpF(this@MainActivity, 30f), UiKit.dp(this@MainActivity, 1), 0xFFE6ECF5.toInt())
+            background = UiKit.roundedBg(0xFAFFFFFF.toInt(), UiKit.dpF(this@MainActivity, 30f), UiKit.dp(this@MainActivity, 1), 0xFFD6E0EE.toInt())
             UiKit.applySoftShadow(this, elevationDp = 8f, shadowTint = 0xFF94A3B8.toInt())
             val p = UiKit.dp(this@MainActivity, 5)
             setPadding(p, p, p, p)
@@ -1523,8 +1523,8 @@ class MainActivity : Activity() {
         context: Context,
         private val isLandscape: Boolean
     ) : FrameLayout(context) {
-        private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
 
         init {
             setWillNotDraw(false)
@@ -1572,16 +1572,16 @@ class MainActivity : Activity() {
         private var morphAnim: ValueAnimator? = null
         private var rippleAnim: ValueAnimator? = null
 
-        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
         private val radarRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = UiKit.dpF(context, 1.4f)
+            strokeWidth = UiKit.dpF(context, 1.55f)
         }
-        private val spherePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val specularPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val spherePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+        private val specularPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
         private val glassRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = UiKit.dpF(context, 2.2f)
+            strokeWidth = UiKit.dpF(context, 2.3f)
         }
         private val pulseRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -1590,7 +1590,7 @@ class MainActivity : Activity() {
         private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.FILL
-            setShadowLayer(UiKit.dpF(context, 6f), 0f, UiKit.dpF(context, 2f), 0x44003388)
+            setShadowLayer(UiKit.dpF(context, 2.5f), 0f, UiKit.dpF(context, 1.2f), 0x5500266B)
         }
 
         init {
@@ -1726,7 +1726,7 @@ class MainActivity : Activity() {
             canvas.drawCircle(cx, cy - orbR * 0.12f, orbR * 0.86f, specularPaint)
 
             // 6. Crisp frosted glass rim border
-            glassRimPaint.color = 0xCCFFFFFF.toInt()
+            glassRimPaint.color = 0xE2FFFFFF.toInt()
             canvas.drawCircle(cx, cy, orbR - glassRimPaint.strokeWidth / 2f, glassRimPaint)
 
             // 7. Smooth video-player ▶ <-> || morph symbol centered cleanly

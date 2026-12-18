@@ -84,29 +84,29 @@ class ClickTestCanvasView(
     }
 
     private val matrixDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x2294A3B8
+        color = 0x3494A3B8
         style = Paint.Style.FILL
     }
-    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
     private val radarRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = UiKit.dpF(context, 1.2f)
+        strokeWidth = UiKit.dpF(context, 1.35f)
     }
     private val dashedBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = UiKit.dpF(context, 1.4f)
+        strokeWidth = UiKit.dpF(context, 1.5f)
         pathEffect = DashPathEffect(floatArrayOf(UiKit.dpF(context, 6f), UiKit.dpF(context, 5f)), 0f)
     }
-    private val orbFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val orbFillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
         style = Paint.Style.FILL
     }
     private val orbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = UiKit.dpF(context, 1.8f)
+        strokeWidth = UiKit.dpF(context, 2.0f)
     }
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = UiKit.dpF(context, 2.2f)
+        strokeWidth = UiKit.dpF(context, 2.3f)
     }
     private val laserGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -116,16 +116,16 @@ class ClickTestCanvasView(
     private val laserCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        strokeWidth = UiKit.dpF(context, 2.8f)
+        strokeWidth = UiKit.dpF(context, 3.0f)
     }
-    private val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val numPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         color = Color.WHITE
-        textSize = UiKit.dpF(context, 13f)
+        textSize = UiKit.dpF(context, 13.5f)
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
-    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x5594A3B8
+    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        color = 0x88A0B2C8.toInt()
         textSize = UiKit.dpF(context, 14.5f)
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
@@ -368,7 +368,9 @@ class ClickTestCanvasView(
                 canvas.drawCircle(pt.x, pt.y, orbR, orbFillPaint)
                 canvas.drawCircle(pt.x, pt.y, orbR, orbRimPaint)
                 numPaint.alpha = (255 * freshness).toInt().coerceIn(80, 255)
-                canvas.drawText("${m.id}", pt.x, pt.y + numPaint.textSize * 0.35f, numPaint)
+                val fm = numPaint.fontMetrics
+                val baseline = pt.y - (fm.ascent + fm.descent) / 2f
+                canvas.drawText("${m.id}", pt.x, baseline, numPaint)
 
                 if (age < 460L) {
                     animating = true

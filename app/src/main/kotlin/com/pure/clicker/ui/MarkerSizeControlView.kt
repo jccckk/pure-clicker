@@ -179,16 +179,16 @@ class MarkerSizeControlView(
             style = Paint.Style.FILL
             color = if (darkMode) 0x3338BDF8 else 0xFFF5F7FA.toInt()
         }
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
-            strokeWidth = UiKit.dpF(context, 2.2f)
-            color = if (darkMode) 0xFF38BDF8.toInt() else 0xFF525866.toInt()
+            strokeWidth = UiKit.dpF(context, 2.35f)
+            color = if (darkMode) 0xFF38BDF8.toInt() else 0xFF334155.toInt()
         }
-        private val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val numPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
-            color = if (darkMode) Color.WHITE else 0xFF262B36.toInt()
+            color = if (darkMode) Color.WHITE else 0xFF0F172A.toInt()
         }
 
         fun setPreviewSizeDp(dpVal: Int, compact: Boolean) {
