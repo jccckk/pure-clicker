@@ -805,14 +805,14 @@ class TaskEditorActivity : Activity() {
                 val action = when (type) {
                     ActionType.SINGLE_CLICK -> ClickAction(type = type, x = cx, y = cy, pressDurationMs = settings.defaultPressDurationMs, intervalMs = settings.defaultClickIntervalMs)
                     ActionType.DOUBLE_CLICK -> ClickAction(type = type, x = cx, y = cy, pressDurationMs = settings.defaultPressDurationMs, intervalMs = settings.defaultClickIntervalMs.coerceAtLeast(120L))
-                    ActionType.LONG_PRESS -> ClickAction(type = type, x = cx, y = cy, pressDurationMs = settings.defaultLongPressMs, intervalMs = 200L)
+                    ActionType.LONG_PRESS -> ClickAction(type = type, x = cx, y = cy, pressDurationMs = settings.defaultLongPressMs, intervalMs = settings.defaultClickIntervalMs)
                     ActionType.AREA_CLICK -> ClickAction(type = type, x = cx, y = cy, areaWidth = 240f, areaHeight = 200f, pressDurationMs = settings.defaultPressDurationMs, intervalMs = settings.defaultClickIntervalMs)
                     ActionType.MULTI_TOUCH -> ClickAction(
                         type = type, x = cx, y = cy,
                         multiPoints = mutableListOf(Point2D(cx - 120f, cy), Point2D(cx + 120f, cy)),
                         pressDurationMs = settings.defaultPressDurationMs, intervalMs = settings.defaultClickIntervalMs
                     )
-                    ActionType.SWIPE -> ClickAction(type = type, x = cx - 150f, y = cy, endX = cx + 150f, endY = cy - 120f, pressDurationMs = settings.defaultSwipeDurationMs, intervalMs = 200L)
+                    ActionType.SWIPE -> ClickAction(type = type, x = cx - 150f, y = cy, endX = cx + 150f, endY = cy - 120f, pressDurationMs = settings.defaultSwipeDurationMs, intervalMs = settings.defaultClickIntervalMs)
                     ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> ClickAction(type = type, intervalMs = 300L)
                 }
                 task.actions.add(action)

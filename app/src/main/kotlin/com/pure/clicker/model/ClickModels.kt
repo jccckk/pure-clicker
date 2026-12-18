@@ -183,6 +183,34 @@ data class ClickTask(
         return copy
     }
 
+    /**
+     * Overwrites this task's loop count and every action's interval / duration
+     * with the defaults from [settings], preserving coordinates, areas, multi-touch points,
+     * repeat counts, pre-step delays, name, and reference resolution.
+     */
+    fun applyGlobalDefaults(settings: GlobalSettings) {
+        loopCount = settings.defaultLoopCount
+        for (action in actions) {
+            action.intervalMs = settings.defaultClickIntervalMs
+            when (action.type) {
+                ActionType.SINGLE_CLICK,
+                ActionType.DOUBLE_CLICK,
+                ActionType.AREA_CLICK,
+                ActionType.MULTI_TOUCH -> {
+                    action.pressDurationMs = settings.defaultPressDurationMs
+                }
+                ActionType.LONG_PRESS -> {
+                    action.pressDurationMs = settings.defaultLongPressMs
+                }
+                ActionType.SWIPE -> {
+                    action.pressDurationMs = settings.defaultSwipeDurationMs
+                }
+                ActionType.GLOBAL_BACK,
+                ActionType.GLOBAL_HOME -> Unit
+            }
+        }
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
@@ -235,7 +263,8 @@ data class GlobalSettings(
     var markerSizeDp: Int = 44,
     var countdownBeforeRun: Boolean = false,
     var useShizukuElevation: Boolean = false,
-    var maxRunSeconds: Int = 0 // 0 = 不限时长
+    var maxRunSeconds: Int = 0, // 0 = 不限时长
+    var overrideAllTasks: Boolean = false // true = 新旧方案一起生效，false = 仅作用于新建方案
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("defaultClickIntervalMs", defaultClickIntervalMs)
@@ -254,6 +283,7 @@ data class GlobalSettings(
         put("countdownBeforeRun", countdownBeforeRun)
         put("useShizukuElevation", useShizukuElevation)
         put("maxRunSeconds", maxRunSeconds)
+        put("overrideAllTasks", overrideAllTasks)
     }
 
     companion object {
@@ -273,7 +303,8 @@ data class GlobalSettings(
             markerSizeDp = obj.optInt("markerSizeDp", 44).coerceIn(24, 64),
             countdownBeforeRun = obj.optBoolean("countdownBeforeRun", false),
             useShizukuElevation = obj.optBoolean("useShizukuElevation", false),
-            maxRunSeconds = obj.optLong("maxRunSeconds", 0L).coerceIn(0L, InputBounds.MAX_RUN_SECONDS.toLong()).toInt()
+            maxRunSeconds = obj.optLong("maxRunSeconds", 0L).coerceIn(0L, InputBounds.MAX_RUN_SECONDS.toLong()).toInt(),
+            overrideAllTasks = obj.optBoolean("overrideAllTasks", false)
         )
     }
 }

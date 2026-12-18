@@ -246,6 +246,24 @@ class ClickerAccessibilityService : AccessibilityService() {
         notifyStateListeners()
     }
 
+    fun refreshOverlayAfterBulkUpdate(updatedTasks: List<ClickTask>, settings: GlobalSettings) {
+        if (!::overlayController.isInitialized) return
+        val current = overlayController.currentOverlayTask ?: return
+        val matched = updatedTasks.firstOrNull { it.id == current.id }
+        if (matched != null) {
+            refreshOverlayTask(matched)
+        } else if (overlayController.isShowingUnsavedDraft) {
+            val draftCopy = current.deepCopy()
+            draftCopy.applyGlobalDefaults(settings)
+            if (isTaskRunning || isTaskPaused) {
+                overlayController.markExternalTaskUpdated(draftCopy)
+            } else {
+                overlayController.syncTaskFromExternal(draftCopy)
+            }
+            notifyStateListeners()
+        }
+    }
+
     private fun adaptTaskIfSameOrientation(task: ClickTask): ClickTask {
         val (sw, sh) = TaskStore.screenSize(this)
         if (task.refWidth > 0 && task.refHeight > 0 &&

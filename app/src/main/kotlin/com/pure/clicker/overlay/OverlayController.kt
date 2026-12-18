@@ -2299,7 +2299,7 @@ class OverlayController(
                 ActionType.LONG_PRESS -> ClickAction(
                     type = type, x = cx, y = cy,
                     pressDurationMs = settings.defaultLongPressMs,
-                    intervalMs = 200L
+                    intervalMs = settings.defaultClickIntervalMs
                 )
                 ActionType.AREA_CLICK -> ClickAction(
                     type = type, x = cx, y = cy,
@@ -2320,7 +2320,7 @@ class OverlayController(
                     type = type, x = cx, y = (cy + 110f).coerceAtMost(sh - 90f),
                     endX = cx, endY = (cy - 110f).coerceAtLeast(120f),
                     pressDurationMs = settings.defaultSwipeDurationMs,
-                    intervalMs = 200L
+                    intervalMs = settings.defaultClickIntervalMs
                 )
                 ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> ClickAction(
                     type = type, x = cx, y = cy, intervalMs = 300L
