@@ -1344,194 +1344,8 @@ class OverlayController(
         return dialog
     }
 
-    /**
-     * Quick in-overlay scheme switcher so gamers can pick any saved key-layout preset or start a blank scheme in one tap.
-     */
-    private fun showSwitchPlanDialog() {
-        val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
-        val (sw, sh) = TaskStore.screenSize(service)
-        val isLandscape = sw > sh
-        val tasks = TaskStore.loadTasks(service)
-        val curId = currentTask?.id
-
-        val listBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        var pickerRef: Dialog? = null
-
-        fun activateScheme(selected: ClickTask) {
-            if (controlBarView == null || isShutDown) return
-            if (selected.id == curId) {
-                pickerRef?.dismiss()
-                return
-            }
-            val prepared = if (selected.refWidth > 0 && selected.refHeight > 0 &&
-                (selected.refWidth != sw || selected.refHeight != sh) &&
-                (selected.refWidth > selected.refHeight) == (sw > sh)
-            ) {
-                selected.scaledTo(sw, sh)
-            } else {
-                selected.deepCopy()
-            }
-            val orientMismatch = selected.refWidth > 0 && selected.refHeight > 0 &&
-                selected.refWidth != selected.refHeight &&
-                (selected.refWidth > selected.refHeight) != (sw > sh)
-            TaskStore.setActiveTaskId(service, prepared.id)
-            currentTask = prepared
-            sessionQuickIntervalMs = null
-            isUnsavedDraft = false
-            startedAsBlankDraft = false
-            pendingExternalTask = null
-            markersVisible = true
-            rebuildMarkers()
-            updateControlBarUi()
-            onOverlayStateChanged()
-            val orientNote = if (orientMismatch) {
-                if (selected.refWidth > selected.refHeight) "（注意：横屏键位）" else "（注意：竖屏键位）"
-            } else ""
-            Toast.makeText(service, "已切换方案「${prepared.name}」（${prepared.actions.size} 个键位）$orientNote", Toast.LENGTH_SHORT).show()
-            pickerRef?.dismiss()
-        }
-
-        if (tasks.isEmpty()) {
-            listBox.addView(TextView(ctx).apply {
-                text = "暂无已保存方案，点击下方「＋ 空白方案」开始布点"
-                textSize = 13f
-                setTextColor(0xFF94A3B8.toInt())
-                gravity = Gravity.CENTER
-                setPadding(0, UiKit.dp(ctx, 18), 0, UiKit.dp(ctx, 18))
-            })
-        } else {
-            tasks.forEachIndexed { idx, t ->
-                val isCurrent = t.id == curId
-                val itemCard = LinearLayout(ctx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = UiKit.roundedBg(
-                        if (isCurrent) 0xFF172947.toInt() else 0xFF1A263C.toInt(),
-                        UiKit.dpF(ctx, 14f),
-                        UiKit.dp(ctx, 1),
-                        if (isCurrent) 0xFF38BDF8.toInt() else 0x22FFFFFF
-                    )
-                    val ph = UiKit.dp(ctx, 12)
-                    val pv = UiKit.dp(ctx, if (isLandscape) 8 else 10)
-                    setPadding(ph, pv, ph, pv)
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        if (idx > 0) topMargin = UiKit.dp(ctx, 6)
-                    }
-                    UiKit.attachPressBounce(this, pressedScale = 0.96f)
-                    setOnClickListener { activateScheme(t) }
-                }
-
-                val infoCol = LinearLayout(ctx).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                val titleRow = LinearLayout(ctx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                titleRow.addView(TextView(ctx).apply {
-                    text = t.name
-                    textSize = if (isLandscape) 13f else 14f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.WHITE)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                if (isCurrent) {
-                    titleRow.addView(TextView(ctx).apply {
-                        text = "当前"
-                        textSize = 10f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(0xFF38BDF8.toInt())
-                        background = UiKit.roundedBg(0x2838BDF8, UiKit.dpF(ctx, 99f))
-                        setPadding(UiKit.dp(ctx, 6), UiKit.dp(ctx, 1), UiKit.dp(ctx, 6), UiKit.dp(ctx, 1))
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { marginStart = UiKit.dp(ctx, 6) }
-                    })
-                }
-                val perLoopClicks = t.actions.sumOf { it.repeatCount.coerceAtLeast(1).toLong() }
-                val loopLabel = when {
-                    t.loopCount == 0 -> "无限循环"
-                    perLoopClicks > 0L -> "循环 ${t.loopCount} 轮（共 ${perLoopClicks * t.loopCount} 次）"
-                    else -> "循环 ${t.loopCount} 轮"
-                }
-                val orientHint = when {
-                    t.refWidth <= 0 || t.refHeight <= 0 -> ""
-                    t.refWidth > t.refHeight -> " · 横屏 ${t.refWidth}×${t.refHeight}"
-                    else -> " · 竖屏 ${t.refWidth}×${t.refHeight}"
-                }
-                infoCol.addView(titleRow)
-                infoCol.addView(TextView(ctx).apply {
-                    text = "${t.actions.size} 个键位 · $loopLabel$orientHint"
-                    textSize = 11f
-                    setTextColor(0xFF94A3B8.toInt())
-                    setPadding(0, UiKit.dp(ctx, 2), 0, 0)
-                })
-
-                val actionPill = TextView(ctx).apply {
-                    text = if (isCurrent) "已选中" else "加载"
-                    textSize = 11.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(if (isCurrent) 0xFF38BDF8.toInt() else Color.WHITE)
-                    background = UiKit.roundedBg(
-                        if (isCurrent) 0x2238BDF8 else UiKit.ACCENT_BLUE,
-                        UiKit.dpF(ctx, 10f)
-                    )
-                    setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 5), UiKit.dp(ctx, 10), UiKit.dp(ctx, 5))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { marginStart = UiKit.dp(ctx, 8) }
-                }
-
-                itemCard.addView(infoCol)
-                itemCard.addView(actionPill)
-                listBox.addView(itemCard)
-            }
-        }
-
-        pickerRef = showCompactOverlayDialog(
-            title = "选择键位方案（共 ${tasks.size} 个）",
-            bodyContent = listBox,
-            neutralLabel = "＋ 空白方案",
-            neutralBgColor = 0xFF0F766E.toInt(),
-            onNeutral = {
-                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog
-                val settings = TaskStore.loadSettings(service)
-                val ts = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-                val blank = ClickTask(
-                    name = "新方案 $ts",
-                    loopCount = settings.defaultLoopCount,
-                    refWidth = sw,
-                    refHeight = sh
-                )
-                // Do NOT persist blank draft until the user adds at least 1 key
-                currentTask = blank
-                sessionQuickIntervalMs = null
-                isUnsavedDraft = true
-                startedAsBlankDraft = true
-                pendingExternalTask = null
-                markersVisible = true
-                rebuildMarkers()
-                updateControlBarUi()
-                onOverlayStateChanged()
-                Toast.makeText(service, "已进入空白方案，添加键位后自动保存", Toast.LENGTH_SHORT).show()
-            },
-            negativeLabel = "关闭",
-            landscapeWidthFraction = 0.58f,
-            landscapeMaxWidthDp = 500
-        )
-    }
-
     private fun showQuickSettingsDialog() {
-        val task = currentTask ?: return
-        val settings = TaskStore.loadSettings(service)
+        var activeTask = currentTask ?: return
         val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
         val (sw, sh) = TaskStore.screenSize(service)
         val isLandscape = sw > sh
@@ -1540,8 +1354,7 @@ class OverlayController(
             orientation = LinearLayout.VERTICAL
         }
 
-        // 0. Merged current scheme bar + 切换方案 button (formerly standalone 方案 button on floating bar)
-        val savedPlanCount = TaskStore.loadTasks(service).size
+        // 0. Merged current scheme bar + inline expandable scheme switcher (never dismisses Quick Settings)
         val schemeRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1561,22 +1374,22 @@ class OverlayController(
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        schemeInfoCol.addView(TextView(ctx).apply {
-            text = task.name
+        val schemeNameTv = TextView(ctx).apply {
             textSize = if (isLandscape) 13f else 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        })
-        schemeInfoCol.addView(TextView(ctx).apply {
-            text = "当前方案 · ${task.actions.size} 个键位"
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val schemeSubTv = TextView(ctx).apply {
             textSize = 11f
             setTextColor(0xFF94A3B8.toInt())
-        })
+        }
+        schemeInfoCol.addView(schemeNameTv)
+        schemeInfoCol.addView(schemeSubTv)
         val switchPlanPill = UiKit.makePillButton(
             ctx,
-            if (savedPlanCount > 0) "切换方案 ($savedPlanCount)" else "切换方案",
+            "切换方案 ▾",
             UiKit.ACCENT_BLUE,
             Color.WHITE,
             11.5f,
@@ -1587,16 +1400,31 @@ class OverlayController(
         schemeRow.addView(switchPlanPill)
         container.addView(schemeRow)
 
-        val currentIntervals = task.actions.map { it.intervalMs }.distinct()
-        val initialIntervalMs = sessionQuickIntervalMs
-            ?: if (currentIntervals.size == 1) currentIntervals.first() else settings.defaultClickIntervalMs
-        val initialIntervalText = initialIntervalMs.toString()
+        val schemeListPanel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiKit.dp(ctx, 4) }
+        }
+        container.addView(schemeListPanel)
+
+        val settingsFormGroup = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val initialSettings = TaskStore.loadSettings(service)
+        var initialIntervalMs = initialSettings.defaultClickIntervalMs
+        var initialIntervalText = initialIntervalMs.toString()
+        var intervalTouched = false
+        var suppressingFormWatchers = false
 
         // 1. 循环轮数 (0=无限) — exclusively modifies current scheme's loopCount
         val (rLoop, etLoop) = UiKit.makeNumberInputRow(
             ctx,
             if (isLandscape) "循环轮数 (0=无限)" else "方案循环轮数 (0=无限)",
-            task.loopCount.toString(),
+            activeTask.loopCount.toString(),
             compact = isLandscape
         )
         // 2. 点击间隔 (ms) — exclusively modifies current scheme's steps (never overwrites main Settings defaults)
@@ -1606,7 +1434,6 @@ class OverlayController(
             initialIntervalText,
             compact = isLandscape
         )
-        var intervalTouched = false
 
         val quickSpeedRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1640,17 +1467,18 @@ class OverlayController(
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                if (s?.toString()?.trim() != initialIntervalText) intervalTouched = true
+                if (!suppressingFormWatchers && s?.toString()?.trim() != initialIntervalText) {
+                    intervalTouched = true
+                }
                 updateSpeedChipHighlights()
             }
         })
-        updateSpeedChipHighlights()
 
         // 3. 滑动修改坐标点大小 (pure visual appearance, live preview)
-        var selectedMarkerSizeDp = settings.markerSizeDp
+        var selectedMarkerSizeDp = initialSettings.markerSizeDp
         val markerSizeSlider = MarkerSizeControlView(
             context = ctx,
-            initialSizeDp = settings.markerSizeDp,
+            initialSizeDp = initialSettings.markerSizeDp,
             darkMode = true,
             compact = true
         ) { newDp ->
@@ -1663,20 +1491,64 @@ class OverlayController(
             ).apply { topMargin = UiKit.dp(ctx, if (isLandscape) 6 else 10) }
         }
 
-        container.addView(rLoop)
-        container.addView(rInt)
-        container.addView(quickSpeedRow)
-        container.addView(markerSizeSlider)
-        container.addView(TextView(ctx).apply {
+        settingsFormGroup.addView(rLoop)
+        settingsFormGroup.addView(rInt)
+        settingsFormGroup.addView(quickSpeedRow)
+        settingsFormGroup.addView(markerSizeSlider)
+        settingsFormGroup.addView(TextView(ctx).apply {
             text = "仅作用于当前方案（与「编辑方案」同步），不影响其他方案与主设置"
             textSize = 11f
             setTextColor(UiKit.TEXT_SECONDARY)
             setPadding(0, UiKit.dp(ctx, 8), 0, 0)
         })
+        container.addView(settingsFormGroup)
+
+        var planPickerExpanded = false
+
+        fun updateSwitchPlanPillLabel() {
+            val savedPlanCount = TaskStore.loadTasks(service).size
+            if (planPickerExpanded) {
+                switchPlanPill.text = "收起 ▴"
+                switchPlanPill.background = UiKit.roundedBg(0xFF334155.toInt(), UiKit.dpF(ctx, 99f))
+            } else {
+                switchPlanPill.text = if (savedPlanCount > 0) "切换方案 ($savedPlanCount) ▾" else "切换方案 ▾"
+                switchPlanPill.background = UiKit.roundedBg(UiKit.ACCENT_BLUE, UiKit.dpF(ctx, 99f))
+            }
+        }
+
+        fun bindActiveTaskToForm() {
+            val latestSettings = TaskStore.loadSettings(service)
+            val currentIntervals = activeTask.actions.map { it.intervalMs }.distinct()
+            initialIntervalMs = sessionQuickIntervalMs
+                ?: if (currentIntervals.size == 1) currentIntervals.first() else latestSettings.defaultClickIntervalMs
+            initialIntervalText = initialIntervalMs.toString()
+            intervalTouched = false
+
+            schemeNameTv.text = activeTask.name
+            schemeSubTv.text = if (isUnsavedDraft && activeTask.actions.isEmpty()) {
+                "空白方案 · 0 个键位"
+            } else {
+                "当前方案 · ${activeTask.actions.size} 个键位"
+            }
+
+            suppressingFormWatchers = true
+            etLoop.setText(activeTask.loopCount.toString())
+            etInt.setText(initialIntervalText)
+            suppressingFormWatchers = false
+            updateSpeedChipHighlights()
+            updateSwitchPlanPillLabel()
+        }
+
+        fun hasPendingFormChanges(): Boolean {
+            val loopChanged = etLoop.text.toString().trim() != activeTask.loopCount.toString()
+            val intChanged = intervalTouched || etInt.text.toString().trim() != initialIntervalText
+            val sizeChanged = selectedMarkerSizeDp != TaskStore.loadSettings(service).markerSizeDp
+            return loopChanged || intChanged || sizeChanged
+        }
 
         fun applyQuickSettingsEdits(showSuccessToast: Boolean): Boolean {
             if (controlBarView == null || isShutDown) return true
-            val loopParsed = InputBounds.parseClampedInt(etLoop.text.toString(), 0, InputBounds.MAX_LOOP_COUNT, task.loopCount)
+            val loopParsed = InputBounds.parseClampedInt(etLoop.text.toString(), 0, InputBounds.MAX_LOOP_COUNT, activeTask.loopCount)
             if (loopParsed.invalid || loopParsed.overflowed) {
                 Toast.makeText(
                     service,
@@ -1697,15 +1569,18 @@ class OverlayController(
             }
 
             // Loop count & interval belong strictly to the current scheme (never overwrite GlobalSettings defaults)
-            task.loopCount = loopParsed.value
+            activeTask.loopCount = loopParsed.value
             val shouldApplyInterval = intervalTouched || etInt.text.toString().trim() != initialIntervalText
             if (shouldApplyInterval) {
                 sessionQuickIntervalMs = intParsed.value
-                for (a in task.actions) {
+                for (a in activeTask.actions) {
                     a.intervalMs = intParsed.value
                 }
             }
-            commitOverlayEdit(task)
+            commitOverlayEdit(activeTask)
+            initialIntervalMs = intParsed.value
+            initialIntervalText = intParsed.value.toString()
+            intervalTouched = false
 
             // Only persist global visual markerSizeDp when the slider actually changed
             val latestSettings = TaskStore.loadSettings(service)
@@ -1717,13 +1592,208 @@ class OverlayController(
             }
 
             if (showSuccessToast) {
-                val syncNote = if (shouldApplyInterval && task.actions.isNotEmpty()) {
-                    "（${task.actions.size} 步间隔已更新为 ${intParsed.value}ms）"
+                val syncNote = if (shouldApplyInterval && activeTask.actions.isNotEmpty()) {
+                    "（${activeTask.actions.size} 步间隔已更新为 ${intParsed.value}ms）"
                 } else ""
                 Toast.makeText(service, "已更新当前方案$syncNote", Toast.LENGTH_SHORT).show()
             }
             return true
         }
+
+        lateinit var setPlanPickerExpanded: (Boolean) -> Unit
+
+        fun activateSchemeInPlace(selected: ClickTask) {
+            if (controlBarView == null || isShutDown) return
+            if (selected.id == activeTask.id) {
+                setPlanPickerExpanded(false)
+                return
+            }
+            val prepared = if (selected.refWidth > 0 && selected.refHeight > 0 &&
+                (selected.refWidth != sw || selected.refHeight != sh) &&
+                (selected.refWidth > selected.refHeight) == (sw > sh)
+            ) {
+                selected.scaledTo(sw, sh)
+            } else {
+                selected.deepCopy()
+            }
+            val orientMismatch = selected.refWidth > 0 && selected.refHeight > 0 &&
+                selected.refWidth != selected.refHeight &&
+                (selected.refWidth > selected.refHeight) != (sw > sh)
+            TaskStore.setActiveTaskId(service, prepared.id)
+            currentTask = prepared
+            activeTask = prepared
+            sessionQuickIntervalMs = null
+            isUnsavedDraft = false
+            startedAsBlankDraft = false
+            pendingExternalTask = null
+            markersVisible = true
+            rebuildMarkers()
+            updateControlBarUi()
+            onOverlayStateChanged()
+            bindActiveTaskToForm()
+            setPlanPickerExpanded(false)
+            val orientNote = if (orientMismatch) {
+                if (selected.refWidth > selected.refHeight) "（注意：横屏键位）" else "（注意：竖屏键位）"
+            } else ""
+            Toast.makeText(service, "已切换方案「${prepared.name}」（${prepared.actions.size} 个键位）$orientNote", Toast.LENGTH_SHORT).show()
+        }
+
+        fun rebuildInlinePlanList() {
+            schemeListPanel.removeAllViews()
+            val tasks = TaskStore.loadTasks(service)
+            val curId = activeTask.id
+            if (tasks.isEmpty()) {
+                schemeListPanel.addView(TextView(ctx).apply {
+                    text = "暂无已保存方案，点击下方「＋ 空白方案」开始布点"
+                    textSize = 12.5f
+                    setTextColor(0xFF94A3B8.toInt())
+                    gravity = Gravity.CENTER
+                    setPadding(0, UiKit.dp(ctx, 14), 0, UiKit.dp(ctx, 14))
+                })
+            } else {
+                tasks.forEachIndexed { idx, t ->
+                    val isCurrent = t.id == curId
+                    val itemCard = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = UiKit.roundedBg(
+                            if (isCurrent) 0xFF172947.toInt() else 0xFF1A263C.toInt(),
+                            UiKit.dpF(ctx, 12f),
+                            UiKit.dp(ctx, 1),
+                            if (isCurrent) 0xFF38BDF8.toInt() else 0x22FFFFFF
+                        )
+                        val ph = UiKit.dp(ctx, 11)
+                        val pv = UiKit.dp(ctx, if (isLandscape) 7 else 9)
+                        setPadding(ph, pv, ph, pv)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply {
+                            if (idx > 0) topMargin = UiKit.dp(ctx, 6)
+                        }
+                        UiKit.attachPressBounce(this, pressedScale = 0.97f)
+                        setOnClickListener { activateSchemeInPlace(t) }
+                    }
+
+                    val infoCol = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    val titleRow = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    titleRow.addView(TextView(ctx).apply {
+                        text = t.name
+                        textSize = if (isLandscape) 12.5f else 13.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.WHITE)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    if (isCurrent) {
+                        titleRow.addView(TextView(ctx).apply {
+                            text = "当前"
+                            textSize = 10f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(0xFF38BDF8.toInt())
+                            background = UiKit.roundedBg(0x2838BDF8, UiKit.dpF(ctx, 99f))
+                            setPadding(UiKit.dp(ctx, 6), UiKit.dp(ctx, 1), UiKit.dp(ctx, 6), UiKit.dp(ctx, 1))
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { marginStart = UiKit.dp(ctx, 6) }
+                        })
+                    }
+                    val perLoopClicks = t.actions.sumOf { it.repeatCount.coerceAtLeast(1).toLong() }
+                    val loopLabel = when {
+                        t.loopCount == 0 -> "无限循环"
+                        perLoopClicks > 0L -> "循环 ${t.loopCount} 轮（共 ${perLoopClicks * t.loopCount} 次）"
+                        else -> "循环 ${t.loopCount} 轮"
+                    }
+                    val orientHint = when {
+                        t.refWidth <= 0 || t.refHeight <= 0 -> ""
+                        t.refWidth > t.refHeight -> " · 横屏"
+                        else -> " · 竖屏"
+                    }
+                    infoCol.addView(titleRow)
+                    infoCol.addView(TextView(ctx).apply {
+                        text = "${t.actions.size} 个键位 · $loopLabel$orientHint"
+                        textSize = 11f
+                        setTextColor(0xFF94A3B8.toInt())
+                        setPadding(0, UiKit.dp(ctx, 2), 0, 0)
+                    })
+
+                    val actionPill = TextView(ctx).apply {
+                        text = if (isCurrent) "已选中" else "切换"
+                        textSize = 11f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(if (isCurrent) 0xFF38BDF8.toInt() else Color.WHITE)
+                        background = UiKit.roundedBg(
+                            if (isCurrent) 0x2238BDF8 else UiKit.ACCENT_BLUE,
+                            UiKit.dpF(ctx, 9f)
+                        )
+                        setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 4), UiKit.dp(ctx, 10), UiKit.dp(ctx, 4))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { marginStart = UiKit.dp(ctx, 8) }
+                    }
+
+                    itemCard.addView(infoCol)
+                    itemCard.addView(actionPill)
+                    schemeListPanel.addView(itemCard)
+                }
+            }
+
+            val blankBtn = UiKit.makePillButton(ctx, "＋ 空白方案", 0xFF0F766E.toInt(), Color.WHITE, 12f, 12, 8) {
+                if (controlBarView == null || isShutDown) return@makePillButton
+                val latestSettings = TaskStore.loadSettings(service)
+                val ts = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                val blank = ClickTask(
+                    name = "新方案 $ts",
+                    loopCount = latestSettings.defaultLoopCount,
+                    refWidth = sw,
+                    refHeight = sh
+                )
+                currentTask = blank
+                activeTask = blank
+                sessionQuickIntervalMs = null
+                isUnsavedDraft = true
+                startedAsBlankDraft = true
+                pendingExternalTask = null
+                markersVisible = true
+                rebuildMarkers()
+                updateControlBarUi()
+                onOverlayStateChanged()
+                bindActiveTaskToForm()
+                setPlanPickerExpanded(false)
+                Toast.makeText(service, "已进入空白方案，关闭后点「添加」布点", Toast.LENGTH_SHORT).show()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = UiKit.dp(ctx, 8) }
+            }
+            schemeListPanel.addView(blankBtn)
+        }
+
+        setPlanPickerExpanded = { expanded ->
+            planPickerExpanded = expanded
+            if (expanded) {
+                rebuildInlinePlanList()
+                schemeListPanel.visibility = View.VISIBLE
+                settingsFormGroup.visibility = View.GONE
+            } else {
+                schemeListPanel.visibility = View.GONE
+                settingsFormGroup.visibility = View.VISIBLE
+            }
+            (container.parent as? android.widget.ScrollView)?.scrollTo(0, 0)
+            updateSwitchPlanPillLabel()
+        }
+
+        bindActiveTaskToForm()
 
         var quickDlg: Dialog? = null
         quickDlg = showCompactOverlayDialog(
@@ -1739,7 +1809,7 @@ class OverlayController(
                     quickDlg?.dismiss()
                     return@showCompactOverlayDialog
                 }
-                if (isUnsavedDraft && task.actions.isEmpty()) {
+                if (isUnsavedDraft && activeTask.actions.isEmpty()) {
                     Toast.makeText(service, "当前为空白方案，请先添加键位后再进入详细编辑", Toast.LENGTH_SHORT).show()
                     quickDlg?.dismiss()
                     return@showCompactOverlayDialog
@@ -1750,7 +1820,7 @@ class OverlayController(
                 quickDlg?.dismiss()
                 val intent = android.content.Intent(service, com.pure.clicker.TaskEditorActivity::class.java).apply {
                     addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    putExtra(com.pure.clicker.TaskEditorActivity.EXTRA_TASK_ID, task.id)
+                    putExtra(com.pure.clicker.TaskEditorActivity.EXTRA_TASK_ID, activeTask.id)
                 }
                 runCatching { service.startActivity(intent) }.onFailure {
                     Toast.makeText(service, "无法打开编辑方案页面", Toast.LENGTH_SHORT).show()
@@ -1759,17 +1829,21 @@ class OverlayController(
             landscapeWidthFraction = 0.56f,
             landscapeMaxWidthDp = 460
         )
-        switchPlanPill.setOnClickListener {
+
+        val togglePlanPicker: (View) -> Unit = {
             if (controlBarView == null || isShutDown) {
                 quickDlg?.dismiss()
-                return@setOnClickListener
+            } else if (!planPickerExpanded) {
+                if (!hasPendingFormChanges() || applyQuickSettingsEdits(showSuccessToast = false)) {
+                    setPlanPickerExpanded(true)
+                }
+            } else {
+                setPlanPickerExpanded(false)
             }
-            if (!applyQuickSettingsEdits(showSuccessToast = false)) {
-                return@setOnClickListener
-            }
-            quickDlg?.dismiss()
-            showSwitchPlanDialog()
         }
+        schemeRow.setOnClickListener(togglePlanPicker)
+        switchPlanPill.setOnClickListener(togglePlanPicker)
+
         quickDlg?.setOnDismissListener {
             if (activeDialog === quickDlg) activeDialog = null
             if (controlBarView != null && !isShutDown) {
