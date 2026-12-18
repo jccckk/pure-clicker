@@ -244,34 +244,6 @@ data class ClickTask(
         return copy
     }
 
-    /**
-     * Overwrites this task's loop count and every action's interval / duration
-     * with the defaults from [settings], preserving coordinates, areas, multi-touch points,
-     * repeat counts, pre-step delays, name, and reference resolution.
-     */
-    fun applyGlobalDefaults(settings: GlobalSettings) {
-        loopCount = settings.defaultLoopCount
-        for (action in actions) {
-            action.intervalMs = settings.defaultClickIntervalMs
-            when (action.type) {
-                ActionType.SINGLE_CLICK,
-                ActionType.DOUBLE_CLICK,
-                ActionType.AREA_CLICK,
-                ActionType.MULTI_TOUCH -> {
-                    action.pressDurationMs = settings.defaultPressDurationMs
-                }
-                ActionType.LONG_PRESS -> {
-                    action.pressDurationMs = settings.defaultLongPressMs
-                }
-                ActionType.SWIPE -> {
-                    action.pressDurationMs = settings.defaultSwipeDurationMs
-                }
-                ActionType.GLOBAL_BACK,
-                ActionType.GLOBAL_HOME -> Unit
-            }
-        }
-    }
-
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)

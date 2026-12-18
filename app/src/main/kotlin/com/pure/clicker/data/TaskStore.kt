@@ -181,22 +181,6 @@ object TaskStore {
         prefs(context).edit().putString(KEY_SETTINGS, settings.toJson().toString()).apply()
     }
 
-    /**
-     * Applies [settings] default loop count, interval, and durations to every stored task
-     * and persists the updated list. Returns the updated tasks for live overlay synchronization.
-     */
-    fun applySettingsToAllTasks(context: Context, settings: GlobalSettings): List<ClickTask> {
-        val list = loadTasks(context)
-        if (list.isEmpty()) return emptyList()
-        val now = System.currentTimeMillis()
-        for (task in list) {
-            task.applyGlobalDefaults(settings)
-            task.updatedAtMillis = maxOf(now, task.updatedAtMillis + 1L)
-        }
-        saveTasks(context, list)
-        return list
-    }
-
     fun getActiveTaskId(context: Context): String? =
         prefs(context).getString(KEY_ACTIVE_TASK_ID, null)
 

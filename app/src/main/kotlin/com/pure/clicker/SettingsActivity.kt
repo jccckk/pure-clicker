@@ -57,7 +57,6 @@ class SettingsActivity : Activity() {
     private lateinit var btnShizukuAuth: Button
     private lateinit var btnShizukuGrantA11y: Button
     private lateinit var randDelayRow: LinearLayout
-    private lateinit var tvApplyAllSub: TextView
     private val presetChips = mutableListOf<Pair<TextView, Long>>()
 
     private var updatingShizukuSwitch = false
@@ -447,57 +446,9 @@ class SettingsActivity : Activity() {
                 numCard.addView(r)
             }
         }
-        numCard.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
-        val applyAllRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(
-                UiKit.dp(this@SettingsActivity, 16),
-                UiKit.dp(this@SettingsActivity, if (isLandscape) 10 else 12),
-                UiKit.dp(this@SettingsActivity, 14),
-                UiKit.dp(this@SettingsActivity, if (isLandscape) 10 else 12)
-            )
-        }
-        val applyAllTextCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = UiKit.dp(this@SettingsActivity, 10)
-            }
-        }
-        applyAllTextCol.addView(TextView(this).apply {
-            text = "批量同步已有方案"
-            textSize = 14.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(UiKit.IOS_TEXT_PRIMARY)
-        })
-        tvApplyAllSub = TextView(this).apply {
-            textSize = 11.5f
-            setTextColor(UiKit.IOS_TEXT_SECONDARY)
-            setPadding(0, UiKit.dp(this@SettingsActivity, 2), 0, 0)
-        }
-        applyAllTextCol.addView(tvApplyAllSub)
-        val btnApplyAll = TextView(this).apply {
-            text = "应用到全部方案"
-            textSize = 12.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(UiKit.IOS_BLUE)
-            gravity = Gravity.CENTER
-            background = UiKit.roundedBg(UiKit.IOS_BLUE_LIGHT, UiKit.dpF(this@SettingsActivity, 13f))
-            setPadding(
-                UiKit.dp(this@SettingsActivity, 12),
-                UiKit.dp(this@SettingsActivity, 8),
-                UiKit.dp(this@SettingsActivity, 12),
-                UiKit.dp(this@SettingsActivity, 8)
-            )
-            UiKit.attachPressBounce(this, pressedScale = 0.93f)
-            setOnClickListener { onApplyToAllSchemesClicked() }
-        }
-        applyAllRow.addView(applyAllTextCol)
-        applyAllRow.addView(btnApplyAll)
-        numCard.addView(applyAllRow)
         content.addView(numCard)
         content.addView(TextView(this).apply {
-            text = "以上参数默认仅作用于新建方案与新步骤；需要批量覆盖旧方案时可点上方「应用到全部方案」，单方案微调可在浮窗「快捷设置」或「编辑方案」中完成。"
+            text = "以上参数仅作用于新建方案与新步骤；已有方案请在浮窗「快捷设置」或「编辑方案」中单独调整。"
             textSize = 11.5f
             setTextColor(UiKit.IOS_TEXT_SECONDARY)
             setPadding(UiKit.dp(this@SettingsActivity, 6), UiKit.dp(this@SettingsActivity, 6), UiKit.dp(this@SettingsActivity, 6), 0)
@@ -648,7 +599,6 @@ class SettingsActivity : Activity() {
         }
         updatePresetHighlights()
         updateRandomDelayRowState()
-        refreshApplyAllRowSubtitle()
         refreshShizukuUi()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val cb = OnBackInvokedCallback { handleBackRequest() }
@@ -715,16 +665,6 @@ class SettingsActivity : Activity() {
         if (!::randDelayRow.isInitialized || !::swRandDelay.isInitialized) return
         val enabled = swRandDelay.isChecked
         randDelayRow.alpha = if (enabled) 1f else 0.42f
-    }
-
-    private fun refreshApplyAllRowSubtitle() {
-        if (!::tvApplyAllSub.isInitialized) return
-        val count = TaskStore.loadTasks(this).size
-        tvApplyAllSub.text = if (count > 0) {
-            "一次性将间隔、时长与循环轮数覆盖到全部 $count 个已有方案"
-        } else {
-            "当前暂无已保存方案，保存设置后将自动作为新建方案默认值"
-        }
     }
 
     private fun buildValidatedSettings(): GlobalSettings? {
@@ -795,42 +735,6 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun onApplyToAllSchemesClicked() {
-        val updated = buildValidatedSettings() ?: return
-        val existingCount = TaskStore.loadTasks(this).size
-        val hasDraftOverlay = ClickerAccessibilityService.instance?.isOverlayUnsavedDraft == true
-        if (existingCount == 0 && !hasDraftOverlay) {
-            Toast.makeText(this, "暂无已有方案可覆盖，直接点击底部「保存设置」即可", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val loopDesc = if (updated.defaultLoopCount == 0) "无限循环" else "${updated.defaultLoopCount} 轮"
-        val targetDesc = if (existingCount > 0) "全部 $existingCount 个已有方案" else "当前浮窗草稿"
-        val msg = "将把当前参数一次性覆盖写入$targetDesc（保留各步骤坐标与顺序），并保存以上设置：\n\n" +
-            "• 点击间隔：${updated.defaultClickIntervalMs} ms\n" +
-            "• 按下 / 长按 / 滑动：${updated.defaultPressDurationMs} / ${updated.defaultLongPressMs} / ${updated.defaultSwipeDurationMs} ms\n" +
-            "• 方案循环：$loopDesc"
-        runCatching { activeDialog?.dismiss() }
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("应用到全部方案")
-            .setMessage(msg)
-            .setPositiveButton("立即应用") { _, _ ->
-                persistSettings(updated)
-                val updatedTasks = TaskStore.applySettingsToAllTasks(this, updated)
-                ClickerAccessibilityService.instance?.refreshOverlayAfterBulkUpdate(updatedTasks, updated)
-                refreshApplyAllRowSubtitle()
-                val doneMsg = if (updatedTasks.isNotEmpty()) {
-                    "已保存设置，并一次性应用到全部 ${updatedTasks.size} 个方案"
-                } else {
-                    "已保存设置并同步到当前浮窗草稿"
-                }
-                Toast.makeText(this, doneMsg, Toast.LENGTH_LONG).show()
-            }
-            .setNegativeButton("取消", null)
-            .create()
-        activeDialog = dlg
-        runCatching { dlg.show() }
-    }
-
     private fun saveSettingsAndFinish() {
         val updated = buildValidatedSettings() ?: return
         persistSettings(updated)
@@ -870,7 +774,6 @@ class SettingsActivity : Activity() {
                 updateInitialSnapshotMarkerSize(latestDp)
             }
         }
-        refreshApplyAllRowSubtitle()
         refreshShizukuUi()
     }
 

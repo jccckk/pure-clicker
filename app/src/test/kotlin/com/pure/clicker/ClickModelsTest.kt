@@ -505,69 +505,6 @@ class ClickModelsTest {
     }
 
     @Test
-    fun applyGlobalDefaultsOverwritesTimingsAndLoopsWhilePreservingCoords() {
-        val settings = GlobalSettings(
-            defaultClickIntervalMs = 25L,
-            defaultPressDurationMs = 30L,
-            defaultLongPressMs = 1200L,
-            defaultSwipeDurationMs = 450L,
-            defaultLoopCount = 8
-        )
-
-        val task = ClickTask(
-            name = "旧方案",
-            loopCount = 2,
-            refWidth = 1600,
-            refHeight = 900,
-            actions = mutableListOf(
-                ClickAction(type = ActionType.SINGLE_CLICK, x = 320f, y = 410f, pressDurationMs = 50L, intervalMs = 100L, repeatCount = 4, delayBeforeMs = 70L),
-                ClickAction(type = ActionType.DOUBLE_CLICK, x = 500f, y = 420f, pressDurationMs = 50L, intervalMs = 200L),
-                ClickAction(type = ActionType.LONG_PRESS, x = 600f, y = 500f, pressDurationMs = 800L, intervalMs = 200L),
-                ClickAction(type = ActionType.AREA_CLICK, x = 700f, y = 450f, areaWidth = 260f, areaHeight = 180f, pressDurationMs = 50L, intervalMs = 150L),
-                ClickAction(type = ActionType.MULTI_TOUCH, multiPoints = mutableListOf(Point2D(200f, 300f), Point2D(400f, 500f)), pressDurationMs = 45L, intervalMs = 150L),
-                ClickAction(type = ActionType.SWIPE, x = 100f, y = 200f, endX = 900f, endY = 600f, pressDurationMs = 300L, intervalMs = 200L),
-                ClickAction(type = ActionType.GLOBAL_BACK, pressDurationMs = 50L, intervalMs = 300L, delayBeforeMs = 90L)
-            )
-        )
-
-        task.applyGlobalDefaults(settings)
-
-        assertEquals("旧方案", task.name)
-        assertEquals(8, task.loopCount)
-        assertEquals(1600, task.refWidth)
-        assertEquals(900, task.refHeight)
-
-        // SINGLE_CLICK
-        assertEquals(25L, task.actions[0].intervalMs)
-        assertEquals(30L, task.actions[0].pressDurationMs)
-        assertEquals(320f, task.actions[0].x, 0.01f)
-        assertEquals(4, task.actions[0].repeatCount)
-        assertEquals(70L, task.actions[0].delayBeforeMs)
-        // DOUBLE_CLICK
-        assertEquals(25L, task.actions[1].intervalMs)
-        assertEquals(30L, task.actions[1].pressDurationMs)
-        // LONG_PRESS
-        assertEquals(25L, task.actions[2].intervalMs)
-        assertEquals(1200L, task.actions[2].pressDurationMs)
-        // AREA_CLICK
-        assertEquals(25L, task.actions[3].intervalMs)
-        assertEquals(30L, task.actions[3].pressDurationMs)
-        assertEquals(260f, task.actions[3].areaWidth, 0.01f)
-        // MULTI_TOUCH
-        assertEquals(25L, task.actions[4].intervalMs)
-        assertEquals(30L, task.actions[4].pressDurationMs)
-        assertEquals(200f, task.actions[4].multiPoints[0].x, 0.01f)
-        // SWIPE
-        assertEquals(25L, task.actions[5].intervalMs)
-        assertEquals(450L, task.actions[5].pressDurationMs)
-        assertEquals(900f, task.actions[5].endX, 0.01f)
-        // GLOBAL_BACK
-        assertEquals(25L, task.actions[6].intervalMs)
-        assertEquals(50L, task.actions[6].pressDurationMs)
-        assertEquals(90L, task.actions[6].delayBeforeMs)
-    }
-
-    @Test
     fun markerWindowConfigSetsNotTouchableAndSafeAlphaAcrossStates() {
         val flagNotTouchable = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         val typeA11y = android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
