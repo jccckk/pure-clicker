@@ -1218,6 +1218,7 @@ class OverlayController(
         neutralLabel: String? = null,
         neutralBgColor: Int = 0xFF7F1D1D.toInt(),
         onNeutral: (() -> Unit)? = null,
+        neutralAutoDismiss: Boolean = true,
         negativeLabel: String = "取消",
         landscapeWidthFraction: Float = 0.58f,
         landscapeMaxWidthDp: Int = 540
@@ -1286,7 +1287,7 @@ class OverlayController(
         if (neutralLabel != null && onNeutral != null) {
             val neutralBtn = UiKit.makePillButton(ctx, neutralLabel, neutralBgColor, Color.WHITE, 12f, 12, 6) {
                 onNeutral()
-                dialogRef?.dismiss()
+                if (neutralAutoDismiss) dialogRef?.dismiss()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1736,67 +1737,80 @@ class OverlayController(
             setPadding(0, UiKit.dp(ctx, 8), 0, 0)
         })
 
-        val dlg = showCompactOverlayDialog(
-            title = "快捷设置 · ${task.name}",
-            bodyContent = container,
-            positiveLabel = "保存",
-            onPositive = {
-                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog true
-                val loopParsed = InputBounds.parseClampedInt(etLoop.text.toString(), 0, InputBounds.MAX_LOOP_COUNT, task.loopCount)
-                if (loopParsed.invalid || loopParsed.overflowed) {
-                    Toast.makeText(
-                        service,
-                        "循环次数超出范围（支持 0~${InputBounds.MAX_LOOP_COUNT}，0 表示无限循环）",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    return@showCompactOverlayDialog false
-                }
-                val intParsed = InputBounds.parseClampedLong(
-                    etInt.text.toString(),
-                    InputBounds.MIN_INTERVAL_MS,
-                    InputBounds.MAX_INTERVAL_MS,
-                    initialIntervalMs
-                )
-                if (intParsed.invalid || intParsed.overflowed) {
-                    Toast.makeText(service, "点击间隔超出范围（支持 ${InputBounds.MIN_INTERVAL_MS}~${InputBounds.MAX_INTERVAL_MS} ms）", Toast.LENGTH_SHORT).show()
-                    return@showCompactOverlayDialog false
-                }
+        fun applyQuickSettingsEdits(showSuccessToast: Boolean): Boolean {
+            if (controlBarView == null || isShutDown) return true
+            val loopParsed = InputBounds.parseClampedInt(etLoop.text.toString(), 0, InputBounds.MAX_LOOP_COUNT, task.loopCount)
+            if (loopParsed.invalid || loopParsed.overflowed) {
+                Toast.makeText(
+                    service,
+                    "循环次数超出范围（支持 0~${InputBounds.MAX_LOOP_COUNT}，0 表示无限循环）",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return false
+            }
+            val intParsed = InputBounds.parseClampedLong(
+                etInt.text.toString(),
+                InputBounds.MIN_INTERVAL_MS,
+                InputBounds.MAX_INTERVAL_MS,
+                initialIntervalMs
+            )
+            if (intParsed.invalid || intParsed.overflowed) {
+                Toast.makeText(service, "点击间隔超出范围（支持 ${InputBounds.MIN_INTERVAL_MS}~${InputBounds.MAX_INTERVAL_MS} ms）", Toast.LENGTH_SHORT).show()
+                return false
+            }
 
-                // Loop count & interval belong strictly to the current scheme (never overwrite GlobalSettings defaults)
-                task.loopCount = loopParsed.value
-                val shouldApplyInterval = intervalTouched || etInt.text.toString().trim() != initialIntervalText
-                if (shouldApplyInterval) {
-                    sessionQuickIntervalMs = intParsed.value
-                    for (a in task.actions) {
-                        a.intervalMs = intParsed.value
-                    }
+            // Loop count & interval belong strictly to the current scheme (never overwrite GlobalSettings defaults)
+            task.loopCount = loopParsed.value
+            val shouldApplyInterval = intervalTouched || etInt.text.toString().trim() != initialIntervalText
+            if (shouldApplyInterval) {
+                sessionQuickIntervalMs = intParsed.value
+                for (a in task.actions) {
+                    a.intervalMs = intParsed.value
                 }
-                commitOverlayEdit(task)
+            }
+            commitOverlayEdit(task)
 
-                // Only persist global visual markerSizeDp when the slider actually changed
-                val latestSettings = TaskStore.loadSettings(service)
-                val clampedSize = selectedMarkerSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP)
-                if (clampedSize != latestSettings.markerSizeDp) {
-                    val newSettings = latestSettings.copy(markerSizeDp = clampedSize)
-                    TaskStore.saveSettings(service, newSettings)
-                    onSettingsUpdated(newSettings)
-                }
+            // Only persist global visual markerSizeDp when the slider actually changed
+            val latestSettings = TaskStore.loadSettings(service)
+            val clampedSize = selectedMarkerSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP)
+            if (clampedSize != latestSettings.markerSizeDp) {
+                val newSettings = latestSettings.copy(markerSizeDp = clampedSize)
+                TaskStore.saveSettings(service, newSettings)
+                onSettingsUpdated(newSettings)
+            }
 
+            if (showSuccessToast) {
                 val syncNote = if (shouldApplyInterval && task.actions.isNotEmpty()) {
                     "（${task.actions.size} 步间隔已更新为 ${intParsed.value}ms）"
                 } else ""
                 Toast.makeText(service, "已更新当前方案$syncNote", Toast.LENGTH_SHORT).show()
-                true
-            },
+            }
+            return true
+        }
+
+        var quickDlg: Dialog? = null
+        quickDlg = showCompactOverlayDialog(
+            title = "快捷设置 · ${task.name}",
+            bodyContent = container,
+            positiveLabel = "保存",
+            onPositive = { applyQuickSettingsEdits(showSuccessToast = true) },
             neutralLabel = "编辑方案",
             neutralBgColor = 0xFF1E3A5F.toInt(),
+            neutralAutoDismiss = false,
             onNeutral = {
-                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog
-                if (isUnsavedDraft && task.actions.isEmpty()) {
-                    Toast.makeText(service, "当前为空白方案，请先添加键位后再进入详细编辑", Toast.LENGTH_SHORT).show()
+                if (controlBarView == null || isShutDown) {
+                    quickDlg?.dismiss()
                     return@showCompactOverlayDialog
                 }
-                commitOverlayEdit(task)
+                if (isUnsavedDraft && task.actions.isEmpty()) {
+                    Toast.makeText(service, "当前为空白方案，请先添加键位后再进入详细编辑", Toast.LENGTH_SHORT).show()
+                    quickDlg?.dismiss()
+                    return@showCompactOverlayDialog
+                }
+                if (!applyQuickSettingsEdits(showSuccessToast = false)) {
+                    return@showCompactOverlayDialog
+                }
+                quickDlg?.dismiss()
                 val intent = android.content.Intent(service, com.pure.clicker.TaskEditorActivity::class.java).apply {
                     addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                     putExtra(com.pure.clicker.TaskEditorActivity.EXTRA_TASK_ID, task.id)
@@ -1808,8 +1822,8 @@ class OverlayController(
             landscapeWidthFraction = 0.56f,
             landscapeMaxWidthDp = 460
         )
-        dlg?.setOnDismissListener {
-            if (activeDialog === dlg) activeDialog = null
+        quickDlg?.setOnDismissListener {
+            if (activeDialog === quickDlg) activeDialog = null
             if (controlBarView != null && !isShutDown) {
                 val savedSize = TaskStore.loadSettings(service).markerSizeDp
                 if (appliedMarkerSizeDp != savedSize && !running) {

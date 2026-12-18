@@ -57,6 +57,8 @@ class TestActivity : Activity() {
     private var lastFastPauseMs = 0L
     private var interceptedPointerId = MotionEvent.INVALID_POINTER_ID
     private var activeDialog: AlertDialog? = null
+    private var overlayHiddenByDialog: Boolean = false
+    private var transitioningToEditor: Boolean = false
     private var pendingOverlayTaskId: String? = null
     private var pendingAutoStartAfterOrient: Boolean = false
     private var trialOverlayConsumed: Boolean = false
@@ -336,12 +338,22 @@ class TestActivity : Activity() {
         super.onResume()
         val svc = ClickerAccessibilityService.instance
         wasEngineActive = svc?.isTaskRunning == true || svc?.isTaskPaused == true
+        transitioningToEditor = false
+        if (activeDialog?.isShowing == true && !overlayHiddenByDialog &&
+            svc != null && svc.isOverlayShowing && !svc.isTaskRunning && !svc.isTaskPaused
+        ) {
+            overlayHiddenByDialog = svc.setOverlayTemporarilyHidden(true)
+        }
         ClickerAccessibilityService.addStateListener(serviceListener)
         refreshLiveStatus()
     }
 
     override fun onPause() {
         ClickerAccessibilityService.removeStateListener(serviceListener)
+        if (overlayHiddenByDialog && !transitioningToEditor && !isChangingConfigurations) {
+            overlayHiddenByDialog = false
+            ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+        }
         super.onPause()
     }
 
@@ -422,6 +434,10 @@ class TestActivity : Activity() {
         pendingRotateFallback = null
         runCatching { activeDialog?.dismiss() }
         activeDialog = null
+        if (overlayHiddenByDialog && !transitioningToEditor && !isChangingConfigurations) {
+            overlayHiddenByDialog = false
+            ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+        }
         super.onDestroy()
     }
 
@@ -630,11 +646,9 @@ class TestActivity : Activity() {
         pendingAutoStartAfterOrient = false
         trialOverlayConsumed = true
         val svc = ClickerAccessibilityService.instance
-        svc?.setOverlayTemporarilyHidden(false)
         val wantLabel = if (desired == TrialOrientation.LANDSCAPE) "横屏" else "竖屏"
         val (curW, curH) = TaskStore.screenSize(this)
-        activeDialog?.dismiss()
-        activeDialog = AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("当前窗口未自动切换$wantLabel")
             .setMessage("「${task.name}」为${wantLabel}键位方案（${task.refWidth}×${task.refHeight}），当前窗口被系统或模拟器锁定在 ${curW}×${curH}。你可以手动旋转设备，或按当前画面比例临时试运行（不会修改原保存方案）。")
             .setPositiveButton("临时按比例试运行") { _, _ ->
@@ -655,7 +669,8 @@ class TestActivity : Activity() {
                 }
             }
             .setNegativeButton("取消", null)
-            .show()
+            .create()
+        showDialogWithOverlayHidden(dialog)
     }
 
     private fun launchPendingTrialOverlay(task: ClickTask) {
@@ -872,29 +887,60 @@ class TestActivity : Activity() {
         refreshLiveStatus()
     }
 
+    private fun showDialogWithOverlayHidden(
+        dialog: AlertDialog,
+        shouldRestoreOnDismiss: () -> Boolean = { true }
+    ) {
+        activeDialog?.takeIf { it.isShowing }?.dismiss()
+        activeDialog = dialog
+        val svc = ClickerAccessibilityService.instance
+        overlayHiddenByDialog = svc != null && svc.isOverlayShowing && !svc.isTaskRunning && !svc.isTaskPaused &&
+            svc.setOverlayTemporarilyHidden(true)
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
+            if (overlayHiddenByDialog) {
+                overlayHiddenByDialog = false
+                if (shouldRestoreOnDismiss()) {
+                    ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+                }
+            }
+        }
+        runCatching { dialog.show() }.onFailure {
+            if (activeDialog === dialog) activeDialog = null
+            if (overlayHiddenByDialog) {
+                overlayHiddenByDialog = false
+                ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+            }
+        }
+    }
+
     private fun showMoreMenu() {
         val items = arrayOf("编辑当前方案", "关闭悬浮窗")
-        activeDialog?.dismiss()
-        activeDialog = AlertDialog.Builder(this)
+        var keepOverlayHidden = false
+        val dialog = AlertDialog.Builder(this)
             .setTitle("更多操作")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> {
                         val active = TaskStore.getActiveTask(this)
                         if (active != null) {
+                            keepOverlayHidden = true
+                            transitioningToEditor = true
                             startActivity(Intent(this, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, active.id))
                         } else {
                             Toast.makeText(this, "暂无方案可编辑", Toast.LENGTH_SHORT).show()
                         }
                     }
                     1 -> {
+                        keepOverlayHidden = true
                         ClickerAccessibilityService.instance?.hideOverlay()
                         refreshLiveStatus()
                     }
                 }
             }
             .setNegativeButton("取消", null)
-            .show()
+            .create()
+        showDialogWithOverlayHidden(dialog) { !keepOverlayHidden }
     }
 
     private fun updateHud(stats: TouchStats) {

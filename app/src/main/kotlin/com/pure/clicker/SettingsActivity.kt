@@ -31,6 +31,7 @@ import com.pure.clicker.ui.MarkerSizeControlView
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.BuildInfo
 import com.pure.clicker.util.InputBounds
+import org.json.JSONObject
 import rikka.shizuku.Shizuku
 
 class SettingsActivity : Activity() {
@@ -67,18 +68,76 @@ class SettingsActivity : Activity() {
     private var updatingShizukuSwitch = false
     private var pendingGrantA11y = false
     private var grantingA11yInFlight = false
+    private data class SettingsSnapshot(
+        val interval: String = "",
+        val press: String = "",
+        val longPress: String = "",
+        val swipe: String = "",
+        val loop: String = "",
+        val maxRunSec: String = "",
+        val offset: String = "",
+        val randDelay: String = "",
+        val markerSizeDp: Int = MarkerSizeControlView.DEFAULT_SIZE_DP,
+        val randDelayEnabled: Boolean = false,
+        val indicator: Boolean = true,
+        val autoCollapse: Boolean = true,
+        val autoCollapseLandscape: Boolean = true,
+        val volDownStop: Boolean = true,
+        val countdown: Boolean = false,
+        val overrideAll: Boolean = false
+    ) {
+        fun toJson(): String = JSONObject().apply {
+            put("interval", interval)
+            put("press", press)
+            put("longPress", longPress)
+            put("swipe", swipe)
+            put("loop", loop)
+            put("maxRunSec", maxRunSec)
+            put("offset", offset)
+            put("randDelay", randDelay)
+            put("markerSizeDp", markerSizeDp)
+            put("randDelayEnabled", randDelayEnabled)
+            put("indicator", indicator)
+            put("autoCollapse", autoCollapse)
+            put("autoCollapseLandscape", autoCollapseLandscape)
+            put("volDownStop", volDownStop)
+            put("countdown", countdown)
+            put("overrideAll", overrideAll)
+        }.toString()
+
+        companion object {
+            fun fromJson(raw: String): SettingsSnapshot? = runCatching {
+                val o = JSONObject(raw)
+                SettingsSnapshot(
+                    interval = o.optString("interval", ""),
+                    press = o.optString("press", ""),
+                    longPress = o.optString("longPress", ""),
+                    swipe = o.optString("swipe", ""),
+                    loop = o.optString("loop", ""),
+                    maxRunSec = o.optString("maxRunSec", ""),
+                    offset = o.optString("offset", ""),
+                    randDelay = o.optString("randDelay", ""),
+                    markerSizeDp = o.optInt("markerSizeDp", MarkerSizeControlView.DEFAULT_SIZE_DP),
+                    randDelayEnabled = o.optBoolean("randDelayEnabled", false),
+                    indicator = o.optBoolean("indicator", true),
+                    autoCollapse = o.optBoolean("autoCollapse", true),
+                    autoCollapseLandscape = o.optBoolean("autoCollapseLandscape", true),
+                    volDownStop = o.optBoolean("volDownStop", true),
+                    countdown = o.optBoolean("countdown", false),
+                    overrideAll = o.optBoolean("overrideAll", false)
+                )
+            }.getOrNull()
+        }
+    }
+
     private var markerSizeDirty = false
     private var lastSyncedMarkerSizeDp = MarkerSizeControlView.DEFAULT_SIZE_DP
-    private var initialSnapshot = ""
+    private var initialSnapshot: SettingsSnapshot? = null
     private var backCallback: Any? = null
     private var activeDialog: AlertDialog? = null
 
     private fun updateInitialSnapshotMarkerSize(newSizeDp: Int) {
-        val parts = initialSnapshot.split("|").toMutableList()
-        if (parts.size > 8) {
-            parts[8] = newSizeDp.toString()
-            initialSnapshot = parts.joinToString("|")
-        }
+        initialSnapshot = initialSnapshot?.copy(markerSizeDp = newSizeDp)
     }
 
     private val overlaySyncListener: () -> Unit = {
@@ -558,7 +617,9 @@ class SettingsActivity : Activity() {
                     ClickerAccessibilityService.instance?.previewOverlayMarkerSize(restoredDp)
                 }
             }
-            savedInstanceState.getString("initialSnapshot")?.let { initialSnapshot = it }
+            savedInstanceState.getString("initialSnapshotJson")?.let { raw ->
+                SettingsSnapshot.fromJson(raw)?.let { initialSnapshot = it }
+            }
         }
         updatePresetHighlights()
         updateRandomDelayRowState()
@@ -577,27 +638,27 @@ class SettingsActivity : Activity() {
         handleBackRequest()
     }
 
-    private fun buildCurrentSnapshot(): String = listOf(
-        etInterval.text.toString().trim(),
-        etPress.text.toString().trim(),
-        etLongPress.text.toString().trim(),
-        etSwipe.text.toString().trim(),
-        etLoop.text.toString().trim(),
-        etMaxRunSec.text.toString().trim(),
-        etOffset.text.toString().trim(),
-        etRandDelay.text.toString().trim(),
-        markerSizeControl.currentSizeDp.toString(),
-        swRandDelay.isChecked.toString(),
-        swIndicator.isChecked.toString(),
-        swAutoCollapse.isChecked.toString(),
-        swAutoCollapseLandscape.isChecked.toString(),
-        swVolDownStop.isChecked.toString(),
-        swCountdown.isChecked.toString(),
-        swOverrideAll.isChecked.toString()
-    ).joinToString("|")
+    private fun buildCurrentSnapshot(): SettingsSnapshot = SettingsSnapshot(
+        interval = etInterval.text.toString().trim(),
+        press = etPress.text.toString().trim(),
+        longPress = etLongPress.text.toString().trim(),
+        swipe = etSwipe.text.toString().trim(),
+        loop = etLoop.text.toString().trim(),
+        maxRunSec = etMaxRunSec.text.toString().trim(),
+        offset = etOffset.text.toString().trim(),
+        randDelay = etRandDelay.text.toString().trim(),
+        markerSizeDp = markerSizeControl.currentSizeDp,
+        randDelayEnabled = swRandDelay.isChecked,
+        indicator = swIndicator.isChecked,
+        autoCollapse = swAutoCollapse.isChecked,
+        autoCollapseLandscape = swAutoCollapseLandscape.isChecked,
+        volDownStop = swVolDownStop.isChecked,
+        countdown = swCountdown.isChecked,
+        overrideAll = swOverrideAll.isChecked
+    )
 
     private fun hasUnsavedChanges(): Boolean =
-        ::etInterval.isInitialized && buildCurrentSnapshot() != initialSnapshot
+        ::etInterval.isInitialized && initialSnapshot != null && buildCurrentSnapshot() != initialSnapshot
 
     private fun handleBackRequest() {
         if (!hasUnsavedChanges()) {
@@ -749,7 +810,7 @@ class SettingsActivity : Activity() {
         if (::swOverrideAll.isInitialized) outState.putBoolean("swOverrideAll", swOverrideAll.isChecked)
         if (::markerSizeControl.isInitialized) outState.putInt("markerSizeDp", markerSizeControl.currentSizeDp)
         outState.putBoolean("markerSizeDirty", markerSizeDirty)
-        outState.putString("initialSnapshot", initialSnapshot)
+        initialSnapshot?.let { outState.putString("initialSnapshotJson", it.toJson()) }
     }
 
     override fun onResume() {
