@@ -30,7 +30,7 @@ class ClickerAccessibilityService : AccessibilityService() {
     private var volDownDownAtMs = 0L
     private var volDownStopTriggered = false
     private val volDownStopRunnable = Runnable {
-        if (isTaskRunning) {
+        if (isTaskRunning || isTaskPaused) {
             triggerVolumeDownEmergencyStop()
         }
     }
@@ -42,20 +42,33 @@ class ClickerAccessibilityService : AccessibilityService() {
         overlayController = OverlayController(
             service = this,
             onStartRequest = { task -> startTask(task) },
+            onPauseRequest = { pauseTask() },
+            onResumeRequest = { task -> resumeTask(task) },
             onStopRequest = { stopTask() },
             onTaskChanged = { task -> TaskStore.upsertTask(this, task) },
-            onOverlayStateChanged = { notifyStateListeners() }
+            onOverlayStateChanged = { notifyStateListeners() },
+            onOrientationChangedWhileRunning = {
+                if (isTaskRunning || isTaskPaused) {
+                    stopTask()
+                    Toast.makeText(
+                        this,
+                        "检测到横竖屏切换，已自动停止连点以防坐标偏移误触",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
         )
         engine = GestureEngine(
             service = this,
             listener = object : GestureEngine.Listener {
                 override fun onStateChanged(
                     running: Boolean,
+                    paused: Boolean,
                     currentLoop: Int,
                     currentStepIndex: Int,
                     totalDispatched: Long
                 ) {
-                    overlayController.updateRunningState(running, currentLoop, totalDispatched)
+                    overlayController.updateRunningState(running, paused, currentLoop, totalDispatched)
                     notifyStateListeners()
                 }
 
@@ -82,7 +95,7 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         if (event == null || event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
-        if (!isTaskRunning && !volDownStopTriggered) return false
+        if (!isTaskRunning && !isTaskPaused && !volDownStopTriggered) return false
         if (!volDownStopTriggered && !TaskStore.loadSettings(this).volumeDownLongPressStop) return false
 
         val eventDurationMs = (event.eventTime - event.downTime).coerceAtLeast(0L)
@@ -171,11 +184,30 @@ class ClickerAccessibilityService : AccessibilityService() {
     val isTaskRunning: Boolean
         get() = ::engine.isInitialized && engine.isRunning
 
+    val isTaskPaused: Boolean
+        get() = ::engine.isInitialized && engine.isPaused
+
     val isOverlayShowing: Boolean
         get() = ::overlayController.isInitialized && overlayController.isShowing
 
     val currentOverlayTask: ClickTask?
         get() = if (::overlayController.isInitialized) overlayController.currentOverlayTask else null
+
+    /**
+     * Keeps an open floating overlay synchronized whenever the same task is saved in TaskEditorActivity,
+     * preventing a stale overlay from later overwriting the newly saved steps/loops.
+     */
+    fun refreshOverlayTask(updated: ClickTask) {
+        if (!::overlayController.isInitialized) return
+        if (!overlayController.isShowingTask(updated.id)) return
+        if (isTaskRunning || isTaskPaused) {
+            overlayController.markExternalTaskUpdated(updated)
+            return
+        }
+        val prepared = adaptTaskIfSameOrientation(updated)
+        overlayController.syncTaskFromExternal(prepared)
+        notifyStateListeners()
+    }
 
     private fun adaptTaskIfSameOrientation(task: ClickTask): ClickTask {
         val (sw, sh) = TaskStore.screenSize(this)
@@ -189,7 +221,11 @@ class ClickerAccessibilityService : AccessibilityService() {
     }
 
     fun showTaskOverlay(task: ClickTask): Boolean {
-        if (::engine.isInitialized && engine.isRunning) engine.stop()
+        // Do not interrupt a running or paused execution if the same task is already open in the overlay
+        if ((isTaskRunning || isTaskPaused) && ::overlayController.isInitialized && overlayController.isShowingTask(task.id)) {
+            return true
+        }
+        if (::engine.isInitialized && engine.isActive) engine.stop()
         val prepared = adaptTaskIfSameOrientation(task)
         TaskStore.setActiveTaskId(this, prepared.id)
         val ok = overlayController.showTask(prepared)
@@ -212,7 +248,10 @@ class ClickerAccessibilityService : AccessibilityService() {
             Toast.makeText(this, boundsErr, Toast.LENGTH_LONG).show()
             return
         }
-        TaskStore.upsertTask(this, effective)
+        val diskTask = TaskStore.getTask(this, effective.id)
+        if (diskTask == null || effective.updatedAtMillis >= diskTask.updatedAtMillis) {
+            TaskStore.upsertTask(this, effective)
+        }
         TaskStore.setActiveTaskId(this, effective.id)
         val settings = TaskStore.loadSettings(this)
         if (!overlayController.isShowingTask(effective.id)) {
@@ -220,9 +259,37 @@ class ClickerAccessibilityService : AccessibilityService() {
                 Toast.makeText(this, "悬浮窗创建失败，请在无障碍设置中重新开启「纯净连点器」", Toast.LENGTH_LONG).show()
                 return
             }
+        } else {
+            overlayController.syncTaskTimestamp(effective.updatedAtMillis)
         }
         overlayController.setMarkersRunningMode(true, settings.autoCollapseOnRun)
         if (!engine.start(effective, settings)) {
+            overlayController.setMarkersRunningMode(false, false)
+        }
+    }
+
+    fun pauseTask() {
+        keyHandler.removeCallbacks(volDownStopRunnable)
+        if (::engine.isInitialized && engine.isRunning) {
+            engine.pause()
+        }
+        if (::overlayController.isInitialized) {
+            overlayController.setMarkersRunningMode(false, false)
+        }
+    }
+
+    fun resumeTask(task: ClickTask? = null) {
+        if (!::engine.isInitialized || !engine.isPaused) return
+        val settings = TaskStore.loadSettings(this)
+        val effective = task?.let {
+            val (sw, sh) = TaskStore.screenSize(this)
+            if (it.refWidth > 0 && it.refHeight > 0 &&
+                (it.refWidth != sw || it.refHeight != sh) &&
+                (it.refWidth > it.refHeight) == (sw > sh)
+            ) it.scaledTo(sw, sh) else it
+        }
+        overlayController.setMarkersRunningMode(true, settings.autoCollapseOnRun)
+        if (!engine.resume(effective, settings)) {
             overlayController.setMarkersRunningMode(false, false)
         }
     }

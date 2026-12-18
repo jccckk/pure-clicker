@@ -46,6 +46,31 @@ class ClickTestCanvasView(
     private var downRawY = 0f
     private var maxPointerCountInGesture = 1
     private val gestureStartPoints = mutableListOf<Point2D>()
+    private var lastStats = TouchStats()
+
+    private val tpsDecayRunnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            while (recentTimestamps.isNotEmpty() && now - recentTimestamps.first() > TPS_WINDOW_MS) {
+                recentTimestamps.removeFirst()
+            }
+            val decayedTps = when {
+                recentTimestamps.isEmpty() -> 0.0
+                now - recentTimestamps.last() >= TPS_WINDOW_MS -> {
+                    recentTimestamps.clear()
+                    0.0
+                }
+                else -> recentTimestamps.size / (TPS_WINDOW_MS / 1000.0)
+            }
+            if (kotlin.math.abs(decayedTps - lastStats.tps) >= 0.05 || (decayedTps == 0.0 && lastStats.tps != 0.0)) {
+                lastStats = lastStats.copy(tps = decayedTps)
+                onStatsUpdate(lastStats)
+            }
+            if (recentTimestamps.isNotEmpty()) {
+                postDelayed(this, TPS_DECAY_TICK_MS)
+            }
+        }
+    }
 
     private val gridPaint = Paint().apply {
         color = 0x18FFFFFF
@@ -76,13 +101,20 @@ class ClickTestCanvasView(
     }
 
     fun resetStats() {
+        removeCallbacks(tpsDecayRunnable)
         marks.clear()
         recentTimestamps.clear()
         totalCount = 0
         lastDownTime = 0L
         prevDownTime = 0L
-        onStatsUpdate(TouchStats())
+        lastStats = TouchStats()
+        onStatsUpdate(lastStats)
         invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(tpsDecayRunnable)
+        super.onDetachedFromWindow()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -150,17 +182,18 @@ class ClickTestCanvasView(
                 )
                 if (marks.size > 40) marks.removeAt(0)
 
-                onStatsUpdate(
-                    TouchStats(
-                        totalEvents = totalCount,
-                        lastX = downRawX,
-                        lastY = downRawY,
-                        pressDurationMs = pressDur,
-                        intervalMs = interval,
-                        tps = tps,
-                        lastGestureLabel = label
-                    )
+                lastStats = TouchStats(
+                    totalEvents = totalCount,
+                    lastX = downRawX,
+                    lastY = downRawY,
+                    pressDurationMs = pressDur,
+                    intervalMs = interval,
+                    tps = tps,
+                    lastGestureLabel = label
                 )
+                onStatsUpdate(lastStats)
+                removeCallbacks(tpsDecayRunnable)
+                postDelayed(tpsDecayRunnable, TPS_DECAY_START_MS)
                 invalidate()
                 return true
             }
@@ -219,5 +252,11 @@ class ClickTestCanvasView(
             }
         }
         if (animating) postInvalidateOnAnimation()
+    }
+
+    companion object {
+        private const val TPS_WINDOW_MS = 2000L
+        private const val TPS_DECAY_START_MS = 600L
+        private const val TPS_DECAY_TICK_MS = 350L
     }
 }

@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import com.pure.clicker.data.TaskStore
@@ -22,14 +23,16 @@ class GestureEngine(
     private val listener: Listener
 ) {
     interface Listener {
-        fun onStateChanged(running: Boolean, currentLoop: Int, currentStepIndex: Int, totalDispatched: Long)
+        fun onStateChanged(running: Boolean, paused: Boolean, currentLoop: Int, currentStepIndex: Int, totalDispatched: Long)
         fun onTouchDispatched(points: List<Point2D>, endPoint: Point2D?)
         fun onError(message: String)
     }
 
+    private enum class EngineState { IDLE, RUNNING, PAUSED }
+
     private val handler = Handler(Looper.getMainLooper())
     private val shizukuExecutor = Executors.newSingleThreadExecutor()
-    private var running = false
+    private var state = EngineState.IDLE
     private var generation = 0L
 
     private var activeTask: ClickTask? = null
@@ -37,10 +40,21 @@ class GestureEngine(
     private var currentLoop = 0
     private var stepIndex = 0
     private var repeatIndex = 0
+    private var resumeFirstRepeat = true
     private var totalDispatched = 0L
+    private var startScreenW = 0
+    private var startScreenH = 0
+    private var runStartElapsedMs = 0L
+    private var accumulatedRunMs = 0L
 
     val isRunning: Boolean
-        get() = running
+        get() = state == EngineState.RUNNING
+
+    val isPaused: Boolean
+        get() = state == EngineState.PAUSED
+
+    val isActive: Boolean
+        get() = state != EngineState.IDLE
 
     fun start(task: ClickTask, globalSettings: GlobalSettings): Boolean {
         if (task.actions.isEmpty()) {
@@ -56,34 +70,116 @@ class GestureEngine(
         stop()
         activeTask = task.deepCopy()
         settings = globalSettings
-        running = true
+        state = EngineState.RUNNING
         generation++
         currentLoop = 1
         stepIndex = 0
         repeatIndex = 0
+        resumeFirstRepeat = true
         totalDispatched = 0L
+        startScreenW = sw
+        startScreenH = sh
+        accumulatedRunMs = 0L
+        runStartElapsedMs = SystemClock.elapsedRealtime()
 
         val gen = generation
         if (settings.useShizukuElevation && ShizukuManager.hasPermission() && !ShizukuManager.isReady()) {
             ShizukuManager.bindUserService(service)
         }
-        listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
-        Log.i(TAG, "Started task='${task.name}' actions=${task.actions.size} loops=${task.loopCount} shizuku=${settings.useShizukuElevation && ShizukuManager.isReady()}")
+        listener.onStateChanged(running = true, paused = false, currentLoop = currentLoop, currentStepIndex = stepIndex, totalDispatched = totalDispatched)
+        Log.i(TAG, "Started task='${task.name}' actions=${task.actions.size} loops=${task.loopCount} maxRunSec=${settings.maxRunSeconds} shizuku=${settings.useShizukuElevation && ShizukuManager.isReady()}")
 
         val startDelay = if (settings.countdownBeforeRun) 3000L else 80L
+        scheduleMaxRunDeadline(gen, startDelay)
         handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = true) }, startDelay)
         return true
     }
 
-    fun stop() {
-        val wasRunning = running
-        running = false
+    fun pause() {
+        if (state != EngineState.RUNNING) return
+        state = EngineState.PAUSED
         generation++
         handler.removeCallbacksAndMessages(null)
-        if (wasRunning) {
-            Log.i(TAG, "Stopped task after totalDispatched=$totalDispatched")
-            listener.onStateChanged(false, currentLoop, stepIndex, totalDispatched)
+        if (runStartElapsedMs > 0L) {
+            accumulatedRunMs += (SystemClock.elapsedRealtime() - runStartElapsedMs).coerceAtLeast(0L)
+            runStartElapsedMs = 0L
         }
+        Log.i(TAG, "Paused task at loop=$currentLoop step=$stepIndex repeat=$repeatIndex totalDispatched=$totalDispatched")
+        listener.onStateChanged(running = false, paused = true, currentLoop = currentLoop, currentStepIndex = stepIndex, totalDispatched = totalDispatched)
+    }
+
+    fun resume(updatedTask: ClickTask? = null, updatedSettings: GlobalSettings? = null): Boolean {
+        if (state != EngineState.PAUSED) return false
+        val taskToRun = updatedTask?.deepCopy() ?: activeTask ?: return false
+        if (taskToRun.actions.isEmpty()) {
+            stop()
+            listener.onError("任务没有任何动作，已停止")
+            return false
+        }
+        val (sw, sh) = TaskStore.screenSize(service)
+        val boundsErr = validateTaskBounds(taskToRun, sw, sh)
+        if (boundsErr != null) {
+            listener.onError(boundsErr)
+            return false
+        }
+        activeTask = taskToRun
+        if (updatedSettings != null) settings = updatedSettings
+        if (stepIndex >= taskToRun.actions.size) {
+            stepIndex = 0
+            repeatIndex = 0
+            resumeFirstRepeat = true
+        }
+        if (settings.maxRunSeconds > 0 && accumulatedRunMs >= settings.maxRunSeconds * 1000L) {
+            stop()
+            listener.onError("已达到最长运行时长（${settings.maxRunSeconds} 秒），自动停止")
+            return false
+        }
+        startScreenW = sw
+        startScreenH = sh
+        state = EngineState.RUNNING
+        generation++
+        runStartElapsedMs = SystemClock.elapsedRealtime()
+        val gen = generation
+        listener.onStateChanged(running = true, paused = false, currentLoop = currentLoop, currentStepIndex = stepIndex, totalDispatched = totalDispatched)
+        Log.i(TAG, "Resumed task='${taskToRun.name}' at loop=$currentLoop step=$stepIndex repeat=$repeatIndex totalDispatched=$totalDispatched")
+        scheduleMaxRunDeadline(gen, 80L)
+        handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = resumeFirstRepeat) }, 80L)
+        return true
+    }
+
+    fun stop() {
+        val wasActive = state != EngineState.IDLE
+        state = EngineState.IDLE
+        generation++
+        handler.removeCallbacksAndMessages(null)
+        activeTask = null
+        accumulatedRunMs = 0L
+        runStartElapsedMs = 0L
+        startScreenW = 0
+        startScreenH = 0
+        if (wasActive) {
+            Log.i(TAG, "Stopped task after totalDispatched=$totalDispatched")
+            listener.onStateChanged(running = false, paused = false, currentLoop = currentLoop, currentStepIndex = stepIndex, totalDispatched = totalDispatched)
+        }
+    }
+
+    private fun scheduleMaxRunDeadline(gen: Long, extraStartupMs: Long) {
+        val maxSec = settings.maxRunSeconds
+        if (maxSec <= 0) return
+        val remainingMs = (maxSec * 1000L - accumulatedRunMs).coerceAtLeast(50L) + extraStartupMs
+        handler.postDelayed({
+            if (!isRunning || gen != generation) return@postDelayed
+            Log.i(TAG, "Max run duration reached (${maxSec}s), stopping")
+            stop()
+            listener.onError("已达到最长运行时长（${maxSec} 秒），自动停止")
+        }, remainingMs)
+    }
+
+    private fun hasExceededMaxRunDuration(): Boolean {
+        val maxSec = settings.maxRunSeconds
+        if (maxSec <= 0) return false
+        val runningSegment = if (runStartElapsedMs > 0L) (SystemClock.elapsedRealtime() - runStartElapsedMs).coerceAtLeast(0L) else 0L
+        return (accumulatedRunMs + runningSegment) >= maxSec * 1000L
     }
 
     fun shutdown() {
@@ -104,7 +200,13 @@ class GestureEngine(
     }
 
     private fun executeCurrentStep(gen: Long, isFirstRepeatOfStep: Boolean) {
-        if (!running || gen != generation) return
+        if (!isRunning || gen != generation) return
+        if (hasExceededMaxRunDuration()) {
+            val sec = settings.maxRunSeconds
+            stop()
+            listener.onError("已达到最长运行时长（${sec} 秒），自动停止")
+            return
+        }
         val task = activeTask ?: return
         if (stepIndex >= task.actions.size) {
             if (task.loopCount > 0 && currentLoop >= task.loopCount) {
@@ -114,11 +216,13 @@ class GestureEngine(
             currentLoop++
             stepIndex = 0
             repeatIndex = 0
-            listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
+            resumeFirstRepeat = true
+            listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
             handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = true) }, 20L)
             return
         }
 
+        resumeFirstRepeat = isFirstRepeatOfStep
         val action = task.actions[stepIndex]
         if (isFirstRepeatOfStep && action.delayBeforeMs > 0L) {
             handler.postDelayed({ dispatchAction(gen, action) }, action.delayBeforeMs)
@@ -128,8 +232,30 @@ class GestureEngine(
     }
 
     private fun dispatchAction(gen: Long, action: ClickAction) {
-        if (!running || gen != generation) return
+        if (!isRunning || gen != generation) return
+        if (hasExceededMaxRunDuration()) {
+            val sec = settings.maxRunSeconds
+            stop()
+            listener.onError("已达到最长运行时长（${sec} 秒），自动停止")
+            return
+        }
         val (sw, sh) = TaskStore.screenSize(service)
+        // Runtime orientation & bounds protection: never silently clamp out-of-bounds clicks onto screen edges after rotation
+        if (action.type.needsMarker) {
+            if (startScreenW > 0 && startScreenH > 0 && (startScreenW > startScreenH) != (sw > sh)) {
+                Log.w(TAG, "Orientation flipped mid-run (${startScreenW}x${startScreenH} -> ${sw}x${sh}), stopping safely")
+                stop()
+                listener.onError("检测到横竖屏切换，已自动停止连点以防坐标偏移误触")
+                return
+            }
+            val stepErr = validateActionBounds(action, stepIndex + 1, sw, sh, activeTask)
+            if (stepErr != null) {
+                Log.w(TAG, "Runtime coordinate bounds violation: $stepErr")
+                stop()
+                listener.onError("屏幕尺寸变化已停止：$stepErr")
+                return
+            }
+        }
         val offsetPx = if (action.randomOffsetPx >= 0) action.randomOffsetPx else settings.randomOffsetPx
 
         when (action.type) {
@@ -137,10 +263,10 @@ class GestureEngine(
                 if (settings.useShizukuElevation && ShizukuManager.isReady() && runShizukuBg {
                         val ok = ShizukuManager.injectKeyEvent(KeyEvent.KEYCODE_BACK)
                         handler.post {
-                            if (!running || gen != generation) return@post
+                            if (!isRunning || gen != generation) return@post
                             if (!ok) service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                             totalDispatched++
-                            listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
+                            listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
                             onGestureFinished(gen, action)
                         }
                     }) {
@@ -148,7 +274,7 @@ class GestureEngine(
                 } else {
                     service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                     totalDispatched++
-                    listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
+                    listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
                     onGestureFinished(gen, action)
                 }
             }
@@ -156,10 +282,10 @@ class GestureEngine(
                 if (settings.useShizukuElevation && ShizukuManager.isReady() && runShizukuBg {
                         val ok = ShizukuManager.injectKeyEvent(KeyEvent.KEYCODE_HOME)
                         handler.post {
-                            if (!running || gen != generation) return@post
+                            if (!isRunning || gen != generation) return@post
                             if (!ok) service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
                             totalDispatched++
-                            listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
+                            listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
                             onGestureFinished(gen, action)
                         }
                     }) {
@@ -167,7 +293,7 @@ class GestureEngine(
                 } else {
                     service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
                     totalDispatched++
-                    listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
+                    listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
                     onGestureFinished(gen, action)
                 }
             }
@@ -175,9 +301,9 @@ class GestureEngine(
                 val pt = jitterPoint(action.x, action.y, offsetPx, sw, sh)
                 val dur = action.pressDurationMs.coerceIn(15L, 500L)
                 dispatchPoints(gen, listOf(pt), null, dur) {
-                    if (!running || gen != generation) return@dispatchPoints
+                    if (!isRunning || gen != generation) return@dispatchPoints
                     handler.postDelayed({
-                        if (!running || gen != generation) return@postDelayed
+                        if (!isRunning || gen != generation) return@postDelayed
                         val pt2 = jitterPoint(pt.x, pt.y, (offsetPx / 2).coerceAtLeast(0), sw, sh)
                         dispatchPoints(gen, listOf(pt2), null, dur) {
                             onGestureFinished(gen, action)
@@ -240,7 +366,7 @@ class GestureEngine(
         durationMs: Long,
         onDone: () -> Unit
     ) {
-        if (!running || gen != generation) return
+        if (!isRunning || gen != generation) return
 
         if (settings.showTouchIndicator) {
             listener.onTouchDispatched(starts, swipeEnd)
@@ -265,10 +391,10 @@ class GestureEngine(
                     else -> false
                 }
                 handler.post {
-                    if (!running || gen != generation) return@post
+                    if (!isRunning || gen != generation) return@post
                     if (ok) {
                         totalDispatched++
-                        listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
+                        listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
                         onDone()
                     } else {
                         dispatchViaAccessibility(gen, starts, swipeEnd, durationMs, onDone)
@@ -288,7 +414,7 @@ class GestureEngine(
         durationMs: Long,
         onDone: () -> Unit
     ) {
-        if (!running || gen != generation) return
+        if (!isRunning || gen != generation) return
         val builder = GestureDescription.Builder()
         if (swipeEnd != null && starts.isNotEmpty()) {
             val s = starts.first()
@@ -308,14 +434,14 @@ class GestureEngine(
             builder.build(),
             object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                    if (!running || gen != generation) return
+                    if (!isRunning || gen != generation) return
                     totalDispatched++
-                    listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
+                    listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
                     onDone()
                 }
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                    if (!running || gen != generation) return
+                    if (!isRunning || gen != generation) return
                     Log.w(TAG, "Gesture cancelled at step=$stepIndex")
                     onDone()
                 }
@@ -331,7 +457,7 @@ class GestureEngine(
     }
 
     private fun onGestureFinished(gen: Long, action: ClickAction) {
-        if (!running || gen != generation) return
+        if (!isRunning || gen != generation) return
         repeatIndex++
         val baseInterval = action.intervalMs.coerceAtLeast(10L)
         val jitterBound = if (action.randomDelayMs >= 0) action.randomDelayMs else settings.randomDelayMs
@@ -341,11 +467,13 @@ class GestureEngine(
         val nextWait = (baseInterval + extraDelay).coerceAtLeast(10L)
 
         if (repeatIndex < action.repeatCount.coerceAtLeast(1)) {
+            resumeFirstRepeat = false
             handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = false) }, nextWait)
         } else {
             repeatIndex = 0
             stepIndex++
-            listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
+            resumeFirstRepeat = true
+            listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
             handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = true) }, nextWait)
         }
     }
@@ -362,14 +490,10 @@ class GestureEngine(
     companion object {
         private const val TAG = "PureClickerEngine"
 
-        /**
-         * Validates that every coordinate-based step lies within the current screen dimensions [0..screenW, 0..screenH].
-         * Returns a clear Chinese error message identifying the offending step, or null if all steps are valid.
-         */
-        fun validateTaskBounds(task: ClickTask, screenW: Int, screenH: Int): String? {
+        fun validateActionBounds(action: ClickAction, stepNum: Int, screenW: Int, screenH: Int, task: ClickTask? = null): String? {
             val maxX = screenW.toFloat()
             val maxY = screenH.toFloat()
-            val refSuffix = if (task.refWidth > 0 && task.refHeight > 0 &&
+            val refSuffix = if (task != null && task.refWidth > 0 && task.refHeight > 0 &&
                 (task.refWidth != screenW || task.refHeight != screenH)
             ) {
                 "（原基准 ${task.refWidth}×${task.refHeight}，可在编辑页一键按比例适配）"
@@ -379,32 +503,40 @@ class GestureEngine(
             fun inBounds(x: Float, y: Float): Boolean =
                 x.isFinite() && y.isFinite() && x in 0f..maxX && y in 0f..maxY
 
-            task.actions.forEachIndexed { idx, action ->
-                val step = idx + 1
-                when (action.type) {
-                    ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> Unit
-                    ActionType.SINGLE_CLICK, ActionType.DOUBLE_CLICK, ActionType.LONG_PRESS, ActionType.AREA_CLICK -> {
-                        if (!inBounds(action.x, action.y)) {
-                            return "第 $step 步（${action.type.label}）坐标 (${action.x.toInt()}, ${action.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
-                        }
-                    }
-                    ActionType.SWIPE -> {
-                        if (!inBounds(action.x, action.y)) {
-                            return "第 $step 步（滑动起点）坐标 (${action.x.toInt()}, ${action.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
-                        }
-                        if (!inBounds(action.endX, action.endY)) {
-                            return "第 $step 步（滑动终点）坐标 (${action.endX.toInt()}, ${action.endY.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
-                        }
-                    }
-                    ActionType.MULTI_TOUCH -> {
-                        val pts = if (action.multiPoints.isEmpty()) listOf(Point2D(action.x, action.y)) else action.multiPoints
-                        pts.forEachIndexed { pIdx, pt ->
-                            if (!inBounds(pt.x, pt.y)) {
-                                return "第 $step 步（多点第 ${pIdx + 1} 指）坐标 (${pt.x.toInt()}, ${pt.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
-                            }
-                        }
-                    }
+            return when (action.type) {
+                ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> null
+                ActionType.SINGLE_CLICK, ActionType.DOUBLE_CLICK, ActionType.LONG_PRESS, ActionType.AREA_CLICK -> {
+                    if (!inBounds(action.x, action.y)) {
+                        "第 $stepNum 步（${action.type.label}）坐标 (${action.x.toInt()}, ${action.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
+                    } else null
                 }
+                ActionType.SWIPE -> {
+                    if (!inBounds(action.x, action.y)) {
+                        "第 $stepNum 步（滑动起点）坐标 (${action.x.toInt()}, ${action.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
+                    } else if (!inBounds(action.endX, action.endY)) {
+                        "第 $stepNum 步（滑动终点）坐标 (${action.endX.toInt()}, ${action.endY.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
+                    } else null
+                }
+                ActionType.MULTI_TOUCH -> {
+                    val pts = if (action.multiPoints.isEmpty()) listOf(Point2D(action.x, action.y)) else action.multiPoints
+                    pts.forEachIndexed { pIdx, pt ->
+                        if (!inBounds(pt.x, pt.y)) {
+                            return "第 $stepNum 步（多点第 ${pIdx + 1} 指）坐标 (${pt.x.toInt()}, ${pt.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})$refSuffix"
+                        }
+                    }
+                    null
+                }
+            }
+        }
+
+        /**
+         * Validates that every coordinate-based step lies within the current screen dimensions [0..screenW, 0..screenH].
+         * Returns a clear Chinese error message identifying the offending step, or null if all steps are valid.
+         */
+        fun validateTaskBounds(task: ClickTask, screenW: Int, screenH: Int): String? {
+            task.actions.forEachIndexed { idx, action ->
+                val err = validateActionBounds(action, idx + 1, screenW, screenH, task)
+                if (err != null) return err
             }
             return null
         }

@@ -20,6 +20,7 @@ import com.pure.clicker.shizuku.ShizukuManager
 import com.pure.clicker.shizuku.ShizukuState
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.BuildInfo
+import com.pure.clicker.util.InputBounds
 import rikka.shizuku.Shizuku
 import java.util.concurrent.Executors
 
@@ -33,6 +34,7 @@ class SettingsActivity : Activity() {
     private lateinit var etOffset: EditText
     private lateinit var etRandDelay: EditText
     private lateinit var etMarkerSize: EditText
+    private lateinit var etMaxRunSec: EditText
     private lateinit var swRandDelay: Switch
     private lateinit var swIndicator: Switch
     private lateinit var swAutoCollapse: Switch
@@ -252,12 +254,19 @@ class SettingsActivity : Activity() {
             ).apply { topMargin = UiKit.dp(this@SettingsActivity, if (isLandscape) 8 else 10) }
         }
         numCard.addView(sectionTitle("动作默认参数与防检测"))
+        numCard.addView(TextView(this).apply {
+            text = "注：以下默认间隔与时长仅作用于新建步骤；已有任务步骤可在「任务编辑」或浮窗「快捷设置」中单独/批量调整。"
+            textSize = 11f
+            setTextColor(UiKit.TEXT_SECONDARY)
+            setPadding(0, 0, 0, UiKit.dp(this@SettingsActivity, 4))
+        })
         val numRows = mutableListOf<LinearLayout>()
-        UiKit.makeNumberInputRow(this, if (isLandscape) "默认间隔 (ms)" else "默认点击间隔 (ms)", "", compact = isLandscape).let { numRows.add(it.first); etInterval = it.second }
-        UiKit.makeNumberInputRow(this, if (isLandscape) "默认按下 (ms)" else "默认按下时长 (ms)", "", compact = isLandscape).let { numRows.add(it.first); etPress = it.second }
+        UiKit.makeNumberInputRow(this, if (isLandscape) "新步间隔 (ms)" else "全局默认间隔 (新步, ms)", "", compact = isLandscape).let { numRows.add(it.first); etInterval = it.second }
+        UiKit.makeNumberInputRow(this, if (isLandscape) "新步按下 (ms)" else "全局默认按下 (新步, ms)", "", compact = isLandscape).let { numRows.add(it.first); etPress = it.second }
         UiKit.makeNumberInputRow(this, if (isLandscape) "默认长按 (ms)" else "默认长按时长 (ms)", "", compact = isLandscape).let { numRows.add(it.first); etLongPress = it.second }
         UiKit.makeNumberInputRow(this, if (isLandscape) "默认滑动 (ms)" else "默认滑动时长 (ms)", "", compact = isLandscape).let { numRows.add(it.first); etSwipe = it.second }
         UiKit.makeNumberInputRow(this, if (isLandscape) "默认循环 (0=无限)" else "新建任务默认循环 (0=无限)", "", compact = isLandscape).let { numRows.add(it.first); etLoop = it.second }
+        UiKit.makeNumberInputRow(this, if (isLandscape) "最长运行 (秒,0=不限)" else "单次最长运行时长 (秒, 0=不限)", "", compact = isLandscape).let { numRows.add(it.first); etMaxRunSec = it.second }
         UiKit.makeNumberInputRow(this, if (isLandscape) "坐标偏移 (±px)" else "随机坐标偏移 (±px)", "", compact = isLandscape).let { numRows.add(it.first); etOffset = it.second }
         UiKit.makeNumberInputRow(this, if (isLandscape) "随机间隔 (0~N ms)" else "随机间隔增量 (0~N ms)", "", compact = isLandscape).let { numRows.add(it.first); etRandDelay = it.second }
         UiKit.makeNumberInputRow(this, if (isLandscape) "靶点大小 (32~64)" else "悬浮靶点大小 (32~64 dp)", "", compact = isLandscape).let { numRows.add(it.first); etMarkerSize = it.second }
@@ -355,23 +364,38 @@ class SettingsActivity : Activity() {
         content.addView(aboutCard)
 
         val saveBtn = UiKit.makePillButton(this, "保存设置", UiKit.ACCENT_BLUE, textSizeSp = if (isLandscape) 14f else 15f, padV = if (isLandscape) 9 else 12) {
+            val loopParsed = InputBounds.parseClampedInt(etLoop.text.toString(), 0, InputBounds.MAX_LOOP_COUNT, 0)
+            if (loopParsed.invalid || loopParsed.overflowed) {
+                etLoop.error = "支持 0~${InputBounds.MAX_LOOP_COUNT}"
+                etLoop.requestFocus()
+                Toast.makeText(this, "默认循环次数超出范围（支持 0~${InputBounds.MAX_LOOP_COUNT}，0 表示无限循环）", Toast.LENGTH_LONG).show()
+                return@makePillButton
+            }
+            val maxRunParsed = InputBounds.parseClampedInt(etMaxRunSec.text.toString(), 0, InputBounds.MAX_RUN_SECONDS, 0)
+            if (maxRunParsed.invalid || maxRunParsed.overflowed) {
+                etMaxRunSec.error = "支持 0~${InputBounds.MAX_RUN_SECONDS}"
+                etMaxRunSec.requestFocus()
+                Toast.makeText(this, "最长运行时长超出范围（支持 0~${InputBounds.MAX_RUN_SECONDS} 秒，0=不限）", Toast.LENGTH_LONG).show()
+                return@makePillButton
+            }
             val shizukuOn = swShizuku.isChecked && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission()
             val updated = GlobalSettings(
-                defaultClickIntervalMs = etInterval.text.toString().toLongOrNull()?.coerceAtLeast(10L) ?: 100L,
-                defaultPressDurationMs = etPress.text.toString().toLongOrNull()?.coerceIn(10L, 60000L) ?: 50L,
-                defaultLongPressMs = etLongPress.text.toString().toLongOrNull()?.coerceIn(200L, 60000L) ?: 800L,
-                defaultSwipeDurationMs = etSwipe.text.toString().toLongOrNull()?.coerceIn(50L, 10000L) ?: 300L,
-                defaultLoopCount = etLoop.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0,
-                randomOffsetPx = etOffset.text.toString().toIntOrNull()?.coerceIn(0, 100) ?: 5,
-                randomDelayMs = etRandDelay.text.toString().toIntOrNull()?.coerceIn(0, 1000) ?: 5,
+                defaultClickIntervalMs = InputBounds.parseClampedLong(etInterval.text.toString(), InputBounds.MIN_INTERVAL_MS, InputBounds.MAX_INTERVAL_MS, 100L).value,
+                defaultPressDurationMs = InputBounds.parseClampedLong(etPress.text.toString(), 10L, 60000L, 50L).value,
+                defaultLongPressMs = InputBounds.parseClampedLong(etLongPress.text.toString(), 200L, 60000L, 800L).value,
+                defaultSwipeDurationMs = InputBounds.parseClampedLong(etSwipe.text.toString(), 50L, 10000L, 300L).value,
+                defaultLoopCount = loopParsed.value,
+                randomOffsetPx = InputBounds.parseClampedInt(etOffset.text.toString(), 0, 100, 5).value,
+                randomDelayMs = InputBounds.parseClampedInt(etRandDelay.text.toString(), 0, 1000, 5).value,
                 enableRandomDelay = swRandDelay.isChecked,
                 showTouchIndicator = swIndicator.isChecked,
                 autoCollapseOnRun = swAutoCollapse.isChecked,
                 autoCollapseOnLandscape = swAutoCollapseLandscape.isChecked,
                 volumeDownLongPressStop = swVolDownStop.isChecked,
-                markerSizeDp = etMarkerSize.text.toString().toIntOrNull()?.coerceIn(32, 64) ?: 44,
+                markerSizeDp = InputBounds.parseClampedInt(etMarkerSize.text.toString(), 32, 64, 44).value,
                 countdownBeforeRun = swCountdown.isChecked,
-                useShizukuElevation = shizukuOn
+                useShizukuElevation = shizukuOn,
+                maxRunSeconds = maxRunParsed.value
             )
             TaskStore.saveSettings(this, updated)
             ClickerAccessibilityService.instance?.onSettingsUpdated(updated)
@@ -401,7 +425,31 @@ class SettingsActivity : Activity() {
         root.requestFocus()
 
         bindValues(settings)
+        if (savedInstanceState != null) {
+            savedInstanceState.getString("etInterval")?.let { etInterval.setText(it) }
+            savedInstanceState.getString("etPress")?.let { etPress.setText(it) }
+            savedInstanceState.getString("etLongPress")?.let { etLongPress.setText(it) }
+            savedInstanceState.getString("etSwipe")?.let { etSwipe.setText(it) }
+            savedInstanceState.getString("etLoop")?.let { etLoop.setText(it) }
+            savedInstanceState.getString("etMaxRunSec")?.let { etMaxRunSec.setText(it) }
+            savedInstanceState.getString("etOffset")?.let { etOffset.setText(it) }
+            savedInstanceState.getString("etRandDelay")?.let { etRandDelay.setText(it) }
+            savedInstanceState.getString("etMarkerSize")?.let { etMarkerSize.setText(it) }
+        }
         refreshShizukuUi()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::etInterval.isInitialized) outState.putString("etInterval", etInterval.text.toString())
+        if (::etPress.isInitialized) outState.putString("etPress", etPress.text.toString())
+        if (::etLongPress.isInitialized) outState.putString("etLongPress", etLongPress.text.toString())
+        if (::etSwipe.isInitialized) outState.putString("etSwipe", etSwipe.text.toString())
+        if (::etLoop.isInitialized) outState.putString("etLoop", etLoop.text.toString())
+        if (::etMaxRunSec.isInitialized) outState.putString("etMaxRunSec", etMaxRunSec.text.toString())
+        if (::etOffset.isInitialized) outState.putString("etOffset", etOffset.text.toString())
+        if (::etRandDelay.isInitialized) outState.putString("etRandDelay", etRandDelay.text.toString())
+        if (::etMarkerSize.isInitialized) outState.putString("etMarkerSize", etMarkerSize.text.toString())
     }
 
     override fun onResume() {
@@ -568,6 +616,7 @@ class SettingsActivity : Activity() {
         etLongPress.setText(s.defaultLongPressMs.toString())
         etSwipe.setText(s.defaultSwipeDurationMs.toString())
         etLoop.setText(s.defaultLoopCount.toString())
+        etMaxRunSec.setText(s.maxRunSeconds.toString())
         etOffset.setText(s.randomOffsetPx.toString())
         etRandDelay.setText(s.randomDelayMs.toString())
         etMarkerSize.setText(s.markerSizeDp.toString())

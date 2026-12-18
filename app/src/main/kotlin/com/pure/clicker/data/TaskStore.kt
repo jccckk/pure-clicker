@@ -66,9 +66,10 @@ object TaskStore {
             task.refWidth = w
             task.refHeight = h
         }
-        task.updatedAtMillis = System.currentTimeMillis()
         val list = loadTasks(context)
         val idx = list.indexOfFirst { it.id == task.id }
+        val prevUpdatedAt = if (idx >= 0) list[idx].updatedAtMillis else 0L
+        task.updatedAtMillis = maxOf(System.currentTimeMillis(), prevUpdatedAt + 1L)
         if (idx >= 0) list[idx] = task else list.add(0, task)
         saveTasks(context, list)
     }

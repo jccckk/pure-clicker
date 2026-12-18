@@ -1,5 +1,6 @@
 package com.pure.clicker.model
 
+import com.pure.clicker.util.InputBounds
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -114,8 +115,8 @@ data class ClickAction(
                 multiPoints = pts,
                 pressDurationMs = obj.optLong("pressDurationMs", 50L),
                 intervalMs = obj.optLong("intervalMs", 100L),
-                repeatCount = obj.optInt("repeatCount", 1).coerceAtLeast(1),
-                delayBeforeMs = obj.optLong("delayBeforeMs", 0L).coerceAtLeast(0L),
+                repeatCount = obj.optLong("repeatCount", 1L).coerceIn(1L, InputBounds.MAX_REPEAT_COUNT.toLong()).toInt(),
+                delayBeforeMs = obj.optLong("delayBeforeMs", 0L).coerceIn(0L, InputBounds.MAX_DELAY_MS),
                 randomOffsetPx = obj.optInt("randomOffsetPx", -1),
                 randomDelayMs = obj.optInt("randomDelayMs", -1)
             )
@@ -139,7 +140,7 @@ data class ClickTask(
         name = newName ?: name,
         actions = actions.map { it.deepCopy(newId = newId) }.toMutableList(),
         scheduledAtMillis = if (newId) 0L else scheduledAtMillis,
-        updatedAtMillis = System.currentTimeMillis()
+        updatedAtMillis = if (newId) System.currentTimeMillis() else updatedAtMillis
     )
 
     /**
@@ -206,7 +207,7 @@ data class ClickTask(
             return ClickTask(
                 id = obj.optString("id", UUID.randomUUID().toString()),
                 name = obj.optString("name", "未命名任务"),
-                loopCount = obj.optInt("loopCount", 0).coerceAtLeast(0),
+                loopCount = obj.optLong("loopCount", 0L).coerceIn(0L, InputBounds.MAX_LOOP_COUNT.toLong()).toInt(),
                 actions = acts,
                 isRecorded = obj.optBoolean("isRecorded", false),
                 scheduledAtMillis = obj.optLong("scheduledAtMillis", 0L),
@@ -233,7 +234,8 @@ data class GlobalSettings(
     var volumeDownLongPressStop: Boolean = true,
     var markerSizeDp: Int = 44,
     var countdownBeforeRun: Boolean = false,
-    var useShizukuElevation: Boolean = false
+    var useShizukuElevation: Boolean = false,
+    var maxRunSeconds: Int = 0 // 0 = 不限时长
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("defaultClickIntervalMs", defaultClickIntervalMs)
@@ -251,15 +253,16 @@ data class GlobalSettings(
         put("markerSizeDp", markerSizeDp)
         put("countdownBeforeRun", countdownBeforeRun)
         put("useShizukuElevation", useShizukuElevation)
+        put("maxRunSeconds", maxRunSeconds)
     }
 
     companion object {
         fun fromJson(obj: JSONObject): GlobalSettings = GlobalSettings(
-            defaultClickIntervalMs = obj.optLong("defaultClickIntervalMs", 100L).coerceAtLeast(10L),
+            defaultClickIntervalMs = obj.optLong("defaultClickIntervalMs", 100L).coerceIn(InputBounds.MIN_INTERVAL_MS, InputBounds.MAX_INTERVAL_MS),
             defaultPressDurationMs = obj.optLong("defaultPressDurationMs", 50L).coerceIn(10L, 60000L),
             defaultLongPressMs = obj.optLong("defaultLongPressMs", 800L).coerceIn(200L, 60000L),
             defaultSwipeDurationMs = obj.optLong("defaultSwipeDurationMs", 300L).coerceIn(50L, 10000L),
-            defaultLoopCount = obj.optInt("defaultLoopCount", 0).coerceAtLeast(0),
+            defaultLoopCount = obj.optLong("defaultLoopCount", 0L).coerceIn(0L, InputBounds.MAX_LOOP_COUNT.toLong()).toInt(),
             randomOffsetPx = obj.optInt("randomOffsetPx", 5).coerceIn(0, 100),
             randomDelayMs = obj.optInt("randomDelayMs", 5).coerceIn(0, 1000),
             enableRandomDelay = obj.optBoolean("enableRandomDelay", true),
@@ -269,7 +272,8 @@ data class GlobalSettings(
             volumeDownLongPressStop = obj.optBoolean("volumeDownLongPressStop", true),
             markerSizeDp = obj.optInt("markerSizeDp", 44).coerceIn(32, 64),
             countdownBeforeRun = obj.optBoolean("countdownBeforeRun", false),
-            useShizukuElevation = obj.optBoolean("useShizukuElevation", false)
+            useShizukuElevation = obj.optBoolean("useShizukuElevation", false),
+            maxRunSeconds = obj.optLong("maxRunSeconds", 0L).coerceIn(0L, InputBounds.MAX_RUN_SECONDS.toLong()).toInt()
         )
     }
 }

@@ -224,6 +224,26 @@ class GestureCaptureCanvasView(
     private var active = false
 
     private val trail = mutableListOf<Pair<Point2D, Point2D?>>()
+    private val trailEndTimes = mutableListOf<Long>()
+
+    fun undoLast() {
+        if (trail.isNotEmpty()) {
+            trail.removeAt(trail.lastIndex)
+        }
+        if (trailEndTimes.isNotEmpty()) {
+            trailEndTimes.removeAt(trailEndTimes.lastIndex)
+        }
+        lastUpTime = trailEndTimes.lastOrNull() ?: 0L
+        invalidate()
+    }
+
+    fun clearAll() {
+        trail.clear()
+        trailEndTimes.clear()
+        lastUpTime = 0L
+        active = false
+        invalidate()
+    }
     private val bgPaint = Paint().apply { color = 0x220F172A }
     private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFACC15.toInt()
@@ -265,7 +285,8 @@ class GestureCaptureCanvasView(
                 active = false
                 val upTime = System.currentTimeMillis()
                 val duration = (upTime - downTime).coerceAtLeast(25L)
-                val delay = if (lastUpTime == 0L) 0L else (downTime - lastUpTime).coerceIn(0L, 10000L)
+                val delay = if (trailEndTimes.isEmpty()) 0L else (downTime - trailEndTimes.last()).coerceIn(0L, 10000L)
+                trailEndTimes.add(upTime)
                 lastUpTime = upTime
                 val dist = hypot((event.rawX - downX).toDouble(), (event.rawY - downY).toDouble())
                 val endPt = if (dist >= 25.0) Point2D(event.rawX, event.rawY) else null
@@ -300,6 +321,7 @@ class GestureCaptureCanvasView(
 enum class SidebarIconType {
     PLAY,
     STOP,
+    STOP_SQUARE,
     ADD_POINT,
     DEL_POINT,
     SETTINGS,
@@ -427,6 +449,13 @@ class SidebarIconButton(
         when (iconType) {
             SidebarIconType.PLAY, SidebarIconType.STOP -> {
                 UiKit.drawPlayPauseMorph(canvas, cx, cy, 7.6f * u, morphProgress, fillPaint)
+            }
+            SidebarIconType.STOP_SQUARE -> {
+                val half = 5.8f * u
+                canvas.drawRoundRect(
+                    cx - half, cy - half, cx + half, cy + half,
+                    2.2f * u, 2.2f * u, fillPaint
+                )
             }
             SidebarIconType.ADD_POINT -> {
                 // Pointer triangle tilted left + plus sign at top-right (matching reference icon)

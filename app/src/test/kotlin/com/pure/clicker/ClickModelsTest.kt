@@ -6,6 +6,7 @@ import com.pure.clicker.model.ClickAction
 import com.pure.clicker.model.ClickTask
 import com.pure.clicker.model.GlobalSettings
 import com.pure.clicker.model.Point2D
+import com.pure.clicker.util.InputBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -117,5 +118,45 @@ class ClickModelsTest {
         val err2 = GestureEngine.validateTaskBounds(badSwipeEnd, 1600, 900)
         assertNotNull(err2)
         assertTrue(err2!!.contains("第 2 步") && err2.contains("终点"))
+    }
+
+    @Test
+    fun inputBoundsPreventsLoopCountOverflowIntoZero() {
+        val huge = InputBounds.parseClampedInt("9999999999", 0, InputBounds.MAX_LOOP_COUNT, 0)
+        assertTrue(huge.overflowed)
+        assertFalse(huge.invalid)
+        assertEquals(InputBounds.MAX_LOOP_COUNT, huge.value)
+        assertNotEquals(0, huge.value)
+
+        val zero = InputBounds.parseClampedInt("0", 0, InputBounds.MAX_LOOP_COUNT, 5)
+        assertFalse(zero.overflowed)
+        assertFalse(zero.invalid)
+        assertEquals(0, zero.value)
+
+        val blank = InputBounds.parseClampedInt("   ", 0, InputBounds.MAX_LOOP_COUNT, 3)
+        assertTrue(blank.invalid)
+        assertEquals(3, blank.value)
+
+        val hugeLong = InputBounds.parseClampedLong("999999999999999999999", 10L, InputBounds.MAX_INTERVAL_MS, 100L)
+        assertTrue(hugeLong.overflowed)
+        assertEquals(InputBounds.MAX_INTERVAL_MS, hugeLong.value)
+    }
+
+    @Test
+    fun deepCopySameIdPreservesUpdatedAtTimestampAndMaxRunDefaultZero() {
+        val task = ClickTask(name = "Sync", updatedAtMillis = 123456789L)
+        val sameCopy = task.deepCopy(newId = false)
+        assertEquals(123456789L, sameCopy.updatedAtMillis)
+        val defaults = GlobalSettings()
+        assertEquals(0, defaults.maxRunSeconds)
+    }
+
+    @Test
+    fun validateActionBoundsCatchesRotatedOutOfBoundsStep() {
+        val landscapeClick = ClickAction(type = ActionType.SINGLE_CLICK, x = 1200f, y = 450f)
+        assertNull(GestureEngine.validateActionBounds(landscapeClick, 1, 1600, 900))
+        val portraitErr = GestureEngine.validateActionBounds(landscapeClick, 1, 900, 1600)
+        assertNotNull(portraitErr)
+        assertTrue(portraitErr!!.contains("1200"))
     }
 }

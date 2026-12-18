@@ -499,8 +499,8 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
                                                 recordedQueue.offer(
                                                     String.format(
                                                         Locale.US,
-                                                        "%.5f,%.5f,%.5f,%.5f,%d,%d",
-                                                        startX, startY, lastX, lastY, dur, delay
+                                                        "%.5f,%.5f,%.5f,%.5f,%d,%d,%d,%d",
+                                                        startX, startY, lastX, lastY, dur, delay, downTime, endNow
                                                     )
                                                 )
                                             }

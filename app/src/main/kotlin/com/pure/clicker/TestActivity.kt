@@ -59,10 +59,19 @@ class TestActivity : Activity() {
                 Toast.makeText(this, "请先在首页开启无障碍服务", Toast.LENGTH_SHORT).show()
                 return@makePillButton
             }
+            if (svc.isTaskRunning) {
+                val runningName = svc.currentOverlayTask?.name ?: "当前方案"
+                Toast.makeText(this, "「$runningName」正在运行中，未中断执行", Toast.LENGTH_SHORT).show()
+                return@makePillButton
+            }
             val active = TaskStore.getActiveTask(this)
             if (active != null) {
-                svc.showTaskOverlay(active)
-                Toast.makeText(this, "已加载当前方案「${active.name}」，点击悬浮窗 ▶ 开始测试", Toast.LENGTH_SHORT).show()
+                if (svc.isTaskPaused && svc.currentOverlayTask?.id == active.id) {
+                    Toast.makeText(this, "「${active.name}」已暂停，可点击浮窗「继续」或「停止」", Toast.LENGTH_SHORT).show()
+                } else {
+                    svc.showTaskOverlay(active)
+                    Toast.makeText(this, "已加载当前方案「${active.name}」，点击悬浮窗 ▶ 开始测试", Toast.LENGTH_SHORT).show()
+                }
             } else {
                 Toast.makeText(this, "暂无任务，请先返回首页创建任务", Toast.LENGTH_SHORT).show()
             }

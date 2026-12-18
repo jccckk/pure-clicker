@@ -41,6 +41,7 @@ import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.shizuku.ShizukuManager
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.BuildInfo
+import com.pure.clicker.util.InputBounds
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -476,7 +477,7 @@ class MainActivity : Activity() {
         }
         animateBannerVisibility(!a11yConnected)
 
-        val active = svc != null && (svc.isOverlayShowing || svc.isTaskRunning)
+        val active = svc != null && (svc.isOverlayShowing || svc.isTaskRunning || svc.isTaskPaused)
         val running = svc?.isTaskRunning == true
         heroButton.setActiveState(active = active, running = running, animate = true)
 
@@ -549,7 +550,7 @@ class MainActivity : Activity() {
             return
         }
         // Video-player style toggle: Play (▶) launches overlay -> morphs to Pause (||); tap again to pause/close -> morphs back to ▶
-        if (svc.isOverlayShowing || svc.isTaskRunning) {
+        if (svc.isOverlayShowing || svc.isTaskRunning || svc.isTaskPaused) {
             svc.hideOverlay()
             heroButton.setActiveState(active = false, running = false, animate = true)
             Toast.makeText(this, "已停止并关闭悬浮窗", Toast.LENGTH_SHORT).show()
@@ -682,7 +683,13 @@ class MainActivity : Activity() {
                     TaskStore.setActiveTaskId(this, task.id)
                     refreshActiveTaskChip()
                     dialogRef?.dismiss()
-                    ensureService { svc -> svc.showTaskOverlay(task) }
+                    ensureService { svc ->
+                        if ((svc.isTaskRunning || svc.isTaskPaused) && svc.currentOverlayTask?.id == task.id) {
+                            Toast.makeText(this, "「${task.name}」已在运行/暂停中", Toast.LENGTH_SHORT).show()
+                        } else {
+                            svc.showTaskOverlay(task)
+                        }
+                    }
                 })
                 btnRow.addView(smBtn("编辑", UiKit.BG_SURFACE) {
                     TaskStore.setActiveTaskId(this, task.id)
@@ -789,7 +796,7 @@ class MainActivity : Activity() {
             .setTitle("定时启动 · ${task.name}")
             .setView(box)
             .setPositiveButton("设置定时") { _, _ ->
-                val sec = etSec.text.toString().toLongOrNull()?.coerceIn(3L, 86400L) ?: 10L
+                val sec = InputBounds.parseClampedLong(etSec.text.toString(), 3L, 86400L, 10L).value
                 val triggerAt = System.currentTimeMillis() + sec * 1000L
                 task.scheduledAtMillis = triggerAt
                 TaskStore.upsertTask(this, task)

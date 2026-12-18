@@ -23,6 +23,8 @@ import com.pure.clicker.model.ClickTask
 import com.pure.clicker.model.Point2D
 import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.ui.UiKit
+import com.pure.clicker.util.InputBounds
+import org.json.JSONObject
 
 class TaskEditorActivity : Activity() {
 
@@ -39,10 +41,21 @@ class TaskEditorActivity : Activity() {
         val taskId = intent.getStringExtra(EXTRA_TASK_ID)
         val settings = TaskStore.loadSettings(this)
         val (curW, curH) = TaskStore.screenSize(this)
-        val existing = if (taskId != null) TaskStore.getTask(this, taskId)?.deepCopy() else null
-        isNewTask = existing == null
-        task = existing ?: ClickTask(name = "自定义任务", loopCount = settings.defaultLoopCount, refWidth = curW, refHeight = curH)
-        initialSnapshot = buildContentSnapshot(task.name, task.loopCount, task.actions)
+        val savedJson = savedInstanceState?.getString(STATE_TASK_JSON)
+        val restoredTask = savedJson?.let { runCatching { ClickTask.fromJson(JSONObject(it)) }.getOrNull() }
+        if (restoredTask != null) {
+            task = restoredTask
+            isNewTask = savedInstanceState.getBoolean(STATE_IS_NEW_TASK, false)
+            initialSnapshot = savedInstanceState.getString(STATE_INITIAL_SNAPSHOT)
+                ?: buildContentSnapshot(task.name, task.loopCount.toString(), task.actions)
+        } else {
+            val existing = if (taskId != null) TaskStore.getTask(this, taskId)?.deepCopy() else null
+            isNewTask = existing == null
+            task = existing ?: ClickTask(name = "自定义任务", loopCount = settings.defaultLoopCount, refWidth = curW, refHeight = curH)
+            initialSnapshot = buildContentSnapshot(task.name, task.loopCount.toString(), task.actions)
+        }
+        val restoredNameText = savedInstanceState?.getString(STATE_NAME_TEXT) ?: task.name
+        val restoredLoopText = savedInstanceState?.getString(STATE_LOOP_TEXT) ?: task.loopCount.toString()
 
         window.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
@@ -74,9 +87,10 @@ class TaskEditorActivity : Activity() {
             }
         }
         val saveBtn = UiKit.makePillButton(this, "保存", UiKit.ACCENT_GREEN, textSizeSp = 12f, padH = 12, padV = 6) {
-            persistTask()
-            Toast.makeText(this, "任务已保存", Toast.LENGTH_SHORT).show()
-            finish()
+            if (persistTask()) {
+                Toast.makeText(this, "任务已保存", Toast.LENGTH_SHORT).show()
+                finish()
+            }
         }
         header.addView(backBtn)
         header.addView(titleTv)
@@ -84,10 +98,10 @@ class TaskEditorActivity : Activity() {
 
         // Task metadata card
         val metaCard = UiKit.makeCard(this, padDp = 12)
-        UiKit.makeNumberInputRow(this, "任务名称", task.name, "输入任务名称", isNumber = false).let {
+        UiKit.makeNumberInputRow(this, "任务名称", restoredNameText, "输入任务名称", isNumber = false).let {
             metaCard.addView(it.first); etName = it.second
         }
-        UiKit.makeNumberInputRow(this, "总循环次数 (0=无限)", task.loopCount.toString()).let {
+        UiKit.makeNumberInputRow(this, "总循环次数 (0=无限, ≤999999)", restoredLoopText).let {
             metaCard.addView(it.first); etLoop = it.second
         }
 
@@ -133,10 +147,13 @@ class TaskEditorActivity : Activity() {
                 Toast.makeText(this, boundsErr, Toast.LENGTH_LONG).show()
                 return@makePillButton
             }
-            persistTask()
+            if (!persistTask()) return@makePillButton
             val svc = ClickerAccessibilityService.instance
             if (svc == null) {
                 Toast.makeText(this, "已保存并设为当前方案，但尚未开启无障碍服务", Toast.LENGTH_SHORT).show()
+            } else if (svc.isTaskRunning && svc.currentOverlayTask?.id == task.id) {
+                Toast.makeText(this, "已保存修改，当前任务正在运行中（未中断，停止后自动生效）", Toast.LENGTH_LONG).show()
+                finish()
             } else {
                 svc.showTaskOverlay(task)
                 Toast.makeText(this, "已切换为「${task.name}」并呼出悬浮窗", Toast.LENGTH_SHORT).show()
@@ -175,6 +192,21 @@ class TaskEditorActivity : Activity() {
         renderSteps()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::task.isInitialized) {
+            outState.putString(STATE_TASK_JSON, task.toJson().toString())
+        }
+        if (::etName.isInitialized) {
+            outState.putString(STATE_NAME_TEXT, etName.text.toString())
+        }
+        if (::etLoop.isInitialized) {
+            outState.putString(STATE_LOOP_TEXT, etLoop.text.toString())
+        }
+        outState.putString(STATE_INITIAL_SNAPSHOT, initialSnapshot)
+        outState.putBoolean(STATE_IS_NEW_TASK, isNewTask)
+    }
+
     override fun onDestroy() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (backCallback as? OnBackInvokedCallback)?.let {
@@ -189,9 +221,9 @@ class TaskEditorActivity : Activity() {
         handleBackRequest()
     }
 
-    private fun buildContentSnapshot(name: String, loop: Int, actions: List<ClickAction>): String {
+    private fun buildContentSnapshot(name: String, loopRaw: String, actions: List<ClickAction>): String {
         val sb = StringBuilder()
-        sb.append(name).append('|').append(loop).append('|')
+        sb.append(name).append('|').append(loopRaw.trim()).append('|')
         for (a in actions) {
             sb.append(a.toJson().toString()).append(';')
         }
@@ -200,8 +232,8 @@ class TaskEditorActivity : Activity() {
 
     private fun hasUnsavedChanges(): Boolean {
         val curName = etName.text.toString().trim().ifEmpty { "未命名任务" }
-        val curLoop = etLoop.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0
-        val currentSnapshot = buildContentSnapshot(curName, curLoop, task.actions)
+        val curLoopRaw = etLoop.text.toString().trim()
+        val currentSnapshot = buildContentSnapshot(curName, curLoopRaw, task.actions)
         if (currentSnapshot != initialSnapshot) return true
         return isNewTask && task.actions.isNotEmpty()
     }
@@ -215,27 +247,47 @@ class TaskEditorActivity : Activity() {
             .setTitle("有未保存的改动")
             .setMessage("当前任务草稿尚未保存，直接离开将丢失本次修改。")
             .setPositiveButton("保存并退出") { _, _ ->
-                persistTask()
-                Toast.makeText(this, "任务已保存", Toast.LENGTH_SHORT).show()
-                finish()
+                if (persistTask()) {
+                    Toast.makeText(this, "任务已保存", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
             }
             .setNeutralButton("继续编辑", null)
             .setNegativeButton("放弃改动") { _, _ -> finish() }
             .show()
     }
 
-    private fun persistTask() {
+    private fun validateLoopCount(): Int? {
+        val parsed = InputBounds.parseClampedInt(etLoop.text.toString(), 0, InputBounds.MAX_LOOP_COUNT, 0)
+        if (parsed.invalid || parsed.overflowed) {
+            etLoop.error = "支持 0~${InputBounds.MAX_LOOP_COUNT}"
+            etLoop.requestFocus()
+            Toast.makeText(
+                this,
+                "循环次数超出范围（支持 0~${InputBounds.MAX_LOOP_COUNT}，0 表示无限循环）",
+                Toast.LENGTH_LONG
+            ).show()
+            return null
+        }
+        etLoop.error = null
+        return parsed.value
+    }
+
+    private fun persistTask(): Boolean {
+        val loopVal = validateLoopCount() ?: return false
         val (curW, curH) = TaskStore.screenSize(this)
         task.name = etName.text.toString().trim().ifEmpty { "未命名任务" }
-        task.loopCount = etLoop.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0
+        task.loopCount = loopVal
         if (task.refWidth <= 0 || task.refHeight <= 0) {
             task.refWidth = curW
             task.refHeight = curH
         }
         TaskStore.upsertTask(this, task)
         TaskStore.setActiveTaskId(this, task.id)
+        ClickerAccessibilityService.instance?.refreshOverlayTask(task)
         isNewTask = false
-        initialSnapshot = buildContentSnapshot(task.name, task.loopCount, task.actions)
+        initialSnapshot = buildContentSnapshot(task.name, task.loopCount.toString(), task.actions)
+        return true
     }
 
     private fun renderSteps() {
@@ -424,12 +476,20 @@ class TaskEditorActivity : Activity() {
                 action.x = nx
                 action.y = ny
             }
+            val repParsed = InputBounds.parseClampedInt(etRep.text.toString(), 1, InputBounds.MAX_REPEAT_COUNT, action.repeatCount)
+            if (repParsed.invalid || repParsed.overflowed) {
+                Toast.makeText(this, "重复次数超出范围（支持 1~${InputBounds.MAX_REPEAT_COUNT}）", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val intParsed = InputBounds.parseClampedLong(etInt.text.toString(), InputBounds.MIN_INTERVAL_MS, InputBounds.MAX_INTERVAL_MS, action.intervalMs)
+            val pressParsed = InputBounds.parseClampedLong(etPress.text.toString(), 15L, 60000L, action.pressDurationMs)
+            val delayParsed = InputBounds.parseClampedLong(etDelay.text.toString(), 0L, InputBounds.MAX_DELAY_MS, action.delayBeforeMs)
             etW?.text?.toString()?.toFloatOrNull()?.let { action.areaWidth = it.coerceIn(60f, 1000f) }
             etH?.text?.toString()?.toFloatOrNull()?.let { action.areaHeight = it.coerceIn(60f, 1000f) }
-            action.repeatCount = etRep.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: action.repeatCount
-            action.intervalMs = etInt.text.toString().toLongOrNull()?.coerceAtLeast(10L) ?: action.intervalMs
-            action.pressDurationMs = etPress.text.toString().toLongOrNull()?.coerceIn(15L, 60000L) ?: action.pressDurationMs
-            action.delayBeforeMs = etDelay.text.toString().toLongOrNull()?.coerceAtLeast(0L) ?: action.delayBeforeMs
+            action.repeatCount = repParsed.value
+            action.intervalMs = intParsed.value
+            action.pressDurationMs = pressParsed.value
+            action.delayBeforeMs = delayParsed.value
             renderSteps()
             dialog.dismiss()
         }
@@ -437,5 +497,10 @@ class TaskEditorActivity : Activity() {
 
     companion object {
         const val EXTRA_TASK_ID = "task_id"
+        private const val STATE_TASK_JSON = "state_task_json"
+        private const val STATE_NAME_TEXT = "state_name_text"
+        private const val STATE_LOOP_TEXT = "state_loop_text"
+        private const val STATE_INITIAL_SNAPSHOT = "state_initial_snapshot"
+        private const val STATE_IS_NEW_TASK = "state_is_new_task"
     }
 }
