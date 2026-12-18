@@ -162,7 +162,9 @@ class SettingsActivity : Activity() {
             setPadding(UiKit.dp(this@SettingsActivity, 12), UiKit.dp(this@SettingsActivity, 7), UiKit.dp(this@SettingsActivity, 12), UiKit.dp(this@SettingsActivity, 7))
             UiKit.attachPressBounce(this, pressedScale = 0.92f)
             setOnClickListener {
-                bindValues(GlobalSettings())
+                val defaults = GlobalSettings()
+                bindValues(defaults)
+                ClickerAccessibilityService.instance?.previewOverlayMarkerSize(defaults.markerSizeDp)
                 Toast.makeText(this@SettingsActivity, "已恢复默认值（点击底部保存生效）", Toast.LENGTH_SHORT).show()
             }
         }
@@ -552,6 +554,7 @@ class SettingsActivity : Activity() {
     }
 
     override fun onDestroy() {
+        ClickerAccessibilityService.instance?.previewOverlayMarkerSize(TaskStore.loadSettings(this).markerSizeDp)
         ShizukuManager.removeStateListener(shizukuStateListener)
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermListener) }
         bgExecutor.shutdownNow()

@@ -37,6 +37,13 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // Prevent leaked orphan overlays if Android/OEM reconnects the service on an existing instance
+        keyHandler.removeCallbacksAndMessages(null)
+        volDownStopTriggered = false
+        if (::engine.isInitialized) engine.shutdown()
+        if (::overlayController.isInitialized) overlayController.shutdown()
+        OverlayController.purgeAllTrackedWindows(this)
+
         tornDown = false
         instance = this
         overlayController = OverlayController(

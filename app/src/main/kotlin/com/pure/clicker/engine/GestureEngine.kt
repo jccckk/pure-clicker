@@ -96,6 +96,9 @@ class GestureEngine(
         Log.i(TAG, "Started task='${task.name}' actions=${task.actions.size} loops=${task.loopCount} maxRunSec=${settings.maxRunSeconds} shizuku=${settings.useShizukuElevation && ShizukuManager.isReady()}")
 
         val startDelay = if (settings.countdownBeforeRun) 3000L else 80L
+        if (settings.countdownBeforeRun) {
+            listener.onError("3 秒后开始运行连点...")
+        }
         scheduleMaxRunDeadline(gen, startDelay)
         handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = true) }, startDelay)
         return true
@@ -164,8 +167,20 @@ class GestureEngine(
         startScreenW = 0
         startScreenH = 0
         if (wasActive) {
-            Log.i(TAG, "Stopped task after totalDispatched=$totalDispatched")
-            listener.onStateChanged(running = false, paused = false, currentLoop = currentLoop, currentStepIndex = stepIndex, totalDispatched = totalDispatched)
+            val finalLoop = currentLoop
+            val finalStep = stepIndex
+            val finalDispatched = totalDispatched
+            currentLoop = 0
+            stepIndex = 0
+            repeatIndex = 0
+            resumeFirstRepeat = true
+            Log.i(TAG, "Stopped task after totalDispatched=$finalDispatched")
+            listener.onStateChanged(running = false, paused = false, currentLoop = finalLoop, currentStepIndex = finalStep, totalDispatched = finalDispatched)
+        } else {
+            currentLoop = 0
+            stepIndex = 0
+            repeatIndex = 0
+            resumeFirstRepeat = true
         }
     }
 

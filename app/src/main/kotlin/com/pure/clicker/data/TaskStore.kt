@@ -1,6 +1,7 @@
 package com.pure.clicker.data
 
 import android.content.Context
+import android.os.Build
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import com.pure.clicker.model.ActionType
@@ -24,6 +25,14 @@ object TaskStore {
 
     fun screenSize(context: Context): Pair<Int, Int> {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            val w = bounds.width()
+            val h = bounds.height()
+            if (w > 0 && h > 0) {
+                return w.coerceAtLeast(320) to h.coerceAtLeast(320)
+            }
+        }
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         wm.defaultDisplay.getRealMetrics(dm)

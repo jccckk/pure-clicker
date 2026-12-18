@@ -22,6 +22,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
+import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
@@ -118,12 +119,17 @@ class OverlayController(
     private var panelCollapsed = false
 
     private var controlBarView: View? = null
+    private var controlBarRail: LinearLayout? = null
     private var controlBarParams: WindowManager.LayoutParams? = null
     private var playStopBtn: SidebarIconButton? = null
     private var stopResetBtn: SidebarIconButton? = null
     private var hideBtn: SidebarIconButton? = null
     private var foldBtn: SidebarIconButton? = null
     private var middleToolsContainer: LinearLayout? = null
+    private var middleItemButtons: List<SidebarIconButton> = emptyList()
+    private var foldDividerView: View? = null
+    private var railCompactMode: Boolean = false
+    private var activeDialog: Dialog? = null
 
     private data class AttachedMarker(
         val view: View,
@@ -142,6 +148,8 @@ class OverlayController(
     private var savedTaskBeforeRecord: ClickTask? = null
     @Volatile
     private var shizukuRecordingActive = false
+    @Volatile
+    private var recordingGeneration = 0L
     @Volatile
     private var isShutDown = false
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -267,10 +275,14 @@ class OverlayController(
         val shouldCollapse = landscape && settings.autoCollapseOnLandscape
         val shouldExpand = !landscape && !running && settings.autoCollapseOnLandscape
 
-        val estH = if (shouldCollapse || (panelCollapsed && !shouldExpand)) UiKit.dp(service, 108) else UiKit.dp(service, 340)
-        lp.x = lp.x.coerceIn(UiKit.dp(service, 4), (sw - UiKit.dp(service, 56)).coerceAtLeast(UiKit.dp(service, 4)))
-        lp.y = lp.y.coerceIn(UiKit.dp(service, 12), (sh - estH).coerceAtLeast(UiKit.dp(service, 12)))
-        safeUpdate(bar, lp)
+        // Dynamically adapt sidebar dimensions to the new screen height (e.g., portrait -> landscape game)
+        applyControlBarDensity(isCompactSidebarMode(sh))
+        val targetCollapsed = when {
+            shouldCollapse -> true
+            shouldExpand -> false
+            else -> panelCollapsed
+        }
+        clampControlBarPosition(bar, lp, collapsed = targetCollapsed)
 
         if (shouldCollapse && !panelCollapsed) {
             Log.i(TAG, "Landscape detected (${sw}x${sh}), auto-collapsing floating sidebar")
@@ -278,6 +290,92 @@ class OverlayController(
         } else if (shouldExpand && panelCollapsed) {
             Log.i(TAG, "Portrait restored (${sw}x${sh}), auto-expanding floating sidebar")
             setPanelCollapsed(false)
+        }
+    }
+
+    private fun isCompactSidebarMode(screenHeightPx: Int): Boolean {
+        val density = service.resources.displayMetrics.density.coerceAtLeast(1f)
+        return isCompactHeightDp(screenHeightPx / density)
+    }
+
+    private fun applyControlBarDensity(compact: Boolean, force: Boolean = false) {
+        val rail = controlBarRail ?: return
+        if (!force && railCompactMode == compact) return
+        railCompactMode = compact
+        val spec = sidebarSpec(compact)
+
+        rail.background = UiKit.gradientPillBg(
+            0xF0131D32.toInt(),
+            0xEB0B1222.toInt(),
+            UiKit.dpF(service, spec.outerCornerDp),
+            UiKit.dp(service, 1),
+            0x3EFFFFFF
+        )
+        val padPx = UiKit.dp(service, spec.railPadDp)
+        rail.setPadding(padPx, padPx, padPx, padPx)
+
+        val btnWPx = UiKit.dp(service, spec.btnWDp)
+        val topBtnHPx = UiKit.dp(service, spec.topBtnHDp)
+        val btnHPx = UiKit.dp(service, spec.btnHDp)
+        val foldBtnHPx = UiKit.dp(service, spec.foldBtnHDp)
+
+        playStopBtn?.let { btn ->
+            btn.layoutParams = LinearLayout.LayoutParams(btnWPx, topBtnHPx)
+            btn.invalidate()
+        }
+        stopResetBtn?.let { btn ->
+            btn.layoutParams = LinearLayout.LayoutParams(btnWPx, btnHPx).apply {
+                topMargin = UiKit.dp(service, spec.stopResetMarginDp)
+            }
+            btn.invalidate()
+        }
+        middleItemButtons.forEachIndexed { idx, btn ->
+            btn.layoutParams = LinearLayout.LayoutParams(btnWPx, btnHPx).apply {
+                topMargin = UiKit.dp(service, if (idx == 0) spec.firstMiddleMarginDp else spec.itemMarginDp)
+            }
+            btn.invalidate()
+        }
+        foldDividerView?.layoutParams = LinearLayout.LayoutParams(
+            (btnWPx - UiKit.dp(service, if (compact) 10 else 14)).coerceAtLeast(UiKit.dp(service, 16)),
+            UiKit.dp(service, 1).coerceAtLeast(1)
+        ).apply {
+            topMargin = UiKit.dp(service, spec.dividerTopDp)
+            bottomMargin = UiKit.dp(service, spec.dividerBotDp)
+        }
+        foldBtn?.let { btn ->
+            btn.layoutParams = LinearLayout.LayoutParams(btnWPx, foldBtnHPx).apply {
+                topMargin = UiKit.dp(service, spec.foldTopMarginDp)
+            }
+            btn.invalidate()
+        }
+        rail.requestLayout()
+    }
+
+    private fun clampControlBarPosition(
+        bar: View,
+        lp: WindowManager.LayoutParams,
+        collapsed: Boolean = panelCollapsed
+    ) {
+        val (sw, sh) = TaskStore.screenSize(service)
+        val compact = isCompactSidebarMode(sh)
+        applyControlBarDensity(compact)
+        val spec = sidebarSpec(compact)
+        val barWPx = UiKit.dp(service, spec.totalWidthDp)
+        val barHPx = UiKit.dp(service, spec.estimatedHeightDp(collapsed = collapsed, paused = paused))
+        val marginX = UiKit.dp(service, 4)
+        val marginY = UiKit.dp(service, 8)
+        val maxX = (sw - barWPx - marginX).coerceAtLeast(marginX)
+        val maxY = (sh - barHPx - marginY).coerceAtLeast(marginY)
+        lp.x = lp.x.coerceIn(marginX, maxX)
+        lp.y = lp.y.coerceIn(marginY, maxY)
+        safeUpdate(bar, lp)
+    }
+
+    private fun dismissActiveDialog() {
+        val d = activeDialog
+        activeDialog = null
+        if (d != null) {
+            runCatching { if (d.isShowing) d.dismiss() }
         }
     }
 
@@ -311,6 +409,9 @@ class OverlayController(
     }
 
     fun showTask(task: ClickTask): Boolean {
+        if (isShutDown) return false
+        recordingGeneration++
+        dismissActiveDialog()
         dismissRecorder()
         val sameInstance = currentTask === task
         val sameTaskId = currentTask?.id == task.id
@@ -319,6 +420,8 @@ class OverlayController(
         overlayDirty = false
         pendingExternalTask = null
         if (controlBarView == null) {
+            // Sweep any stray/orphaned overlay windows before attaching a fresh control bar
+            purgeAllTrackedWindows(service)
             if (!attachControlBar()) {
                 currentTask = null
                 onOverlayStateChanged()
@@ -365,6 +468,7 @@ class OverlayController(
         onTaskChanged(task)
         loadedTaskUpdatedAt = maxOf(loadedTaskUpdatedAt, task.updatedAtMillis)
         overlayDirty = false
+        onOverlayStateChanged()
     }
 
     fun updateRunningState(isRunning: Boolean, isPaused: Boolean, currentLoop: Int, totalDispatched: Long) {
@@ -377,7 +481,7 @@ class OverlayController(
         }
         if (!isRunning) {
             setMarkersRunningMode(false, false)
-            if (!isPaused) {
+            if (!isPaused && controlBarView != null) {
                 pendingExternalTask?.let { pending ->
                     if (currentTask?.id == pending.id) {
                         currentTask = pending.deepCopy()
@@ -389,6 +493,7 @@ class OverlayController(
                 }
             }
         }
+        if (controlBarView == null) return
         when {
             isRunning -> playStopBtn?.updateVisual(
                 icon = SidebarIconType.STOP,
@@ -415,12 +520,15 @@ class OverlayController(
         stopResetBtn?.visibility = if (isPaused) View.VISIBLE else View.GONE
         val v = controlBarView
         val lp = controlBarParams
-        if (v != null && lp != null) safeUpdate(v, lp)
+        if (v != null && lp != null) {
+            clampControlBarPosition(v, lp, collapsed = panelCollapsed)
+        }
         updateControlBarUi()
     }
 
     fun setMarkersRunningMode(isRunning: Boolean, autoCollapse: Boolean) {
         running = isRunning
+        if (controlBarView == null) return
         val touchable = !isRunning
         val alphaVal = if (isRunning) 0.35f else 1.0f
         for (m in markers) {
@@ -452,20 +560,26 @@ class OverlayController(
     }
 
     fun dismissAll() {
+        recordingGeneration++
         unregisterDisplayListener()
         lastObservedLandscape = null
         lastObservedWidth = 0
         lastObservedHeight = 0
+        dismissActiveDialog()
         dismissRecorder()
         removeMarkers()
         controlBarView?.let { safeRemove(it) }
         controlBarView = null
+        controlBarRail = null
         controlBarParams = null
         playStopBtn = null
         stopResetBtn = null
         hideBtn = null
         foldBtn = null
         middleToolsContainer = null
+        middleItemButtons = emptyList()
+        foldDividerView = null
+        railCompactMode = false
         panelCollapsed = false
         swipeLinesView?.let { safeRemove(it) }
         swipeLinesView = null
@@ -478,6 +592,8 @@ class OverlayController(
         running = false
         paused = false
         pausedDispatchedCount = 0L
+        // Authoritative process-wide sweep: guarantees zero zombie markers or stale windows survive
+        purgeAllTrackedWindows(service)
         resetWindowContext()
         onOverlayStateChanged()
     }
@@ -523,30 +639,34 @@ class OverlayController(
     private fun attachControlBar(): Boolean {
         val ctx = uiContext()
         val (_, sh) = TaskStore.screenSize(service)
-        val compactLandscape = sh < UiKit.dp(service, 460)
+        val compactLandscape = isCompactSidebarMode(sh)
+        railCompactMode = compactLandscape
+        val spec = sidebarSpec(compactLandscape)
+
         val rail = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            // Exact Apple concentric corners: outer radius = inner squircle radius + rail padding (14+6=20dp, 12+5=17dp)
+            // Exact Apple concentric corners: outer radius = inner squircle radius + rail padding (14+6=20dp, 11+4=15dp)
             background = UiKit.gradientPillBg(
                 0xF0131D32.toInt(),
                 0xEB0B1222.toInt(),
-                UiKit.dpF(service, if (compactLandscape) 17f else 20f),
+                UiKit.dpF(service, spec.outerCornerDp),
                 UiKit.dp(service, 1),
                 0x3EFFFFFF
             )
-            val p = UiKit.dp(service, if (compactLandscape) 5 else 6)
+            val p = UiKit.dp(service, spec.railPadDp)
             setPadding(p, p, p, p)
             layoutTransition = LayoutTransition().apply {
-                setDuration(200L)
+                setDuration(180L)
             }
         }
+        controlBarRail = rail
 
-        val btnW = UiKit.dp(service, if (compactLandscape) 48 else 56)
-        val btnH = UiKit.dp(service, if (compactLandscape) 39 else 46)
-        val topBtnH = UiKit.dp(service, if (compactLandscape) 46 else 54)
+        val btnW = UiKit.dp(service, spec.btnWDp)
+        val btnH = UiKit.dp(service, spec.btnHDp)
+        val topBtnH = UiKit.dp(service, spec.topBtnHDp)
 
-        val estRailH = UiKit.dp(service, if (compactLandscape) 352 else 432)
+        val estRailH = UiKit.dp(service, spec.estimatedHeightDp(collapsed = false, paused = false))
         val lp = baseScreenParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -554,7 +674,7 @@ class OverlayController(
             fullscreen = false
         ).apply {
             x = UiKit.dp(service, 8)
-            y = ((sh - estRailH) / 2).coerceIn(UiKit.dp(service, 12), (sh - UiKit.dp(service, 100)).coerceAtLeast(12))
+            y = ((sh - estRailH) / 2).coerceIn(UiKit.dp(service, 8), (sh - estRailH - UiKit.dp(service, 8)).coerceAtLeast(UiKit.dp(service, 8)))
         }
 
         fun makeItem(
@@ -562,7 +682,8 @@ class OverlayController(
             label: String,
             bg: Int = Color.TRANSPARENT,
             heightPx: Int = btnH,
-            topMarginDp: Int = if (compactLandscape) 1 else 2,
+            topMarginDp: Int = spec.itemMarginDp,
+            onLongClick: (() -> Unit)? = null,
             onClick: () -> Unit
         ): SidebarIconButton = SidebarIconButton(
             context = service,
@@ -573,7 +694,7 @@ class OverlayController(
             layoutParams = LinearLayout.LayoutParams(btnW, heightPx).apply {
                 if (topMarginDp > 0) topMargin = UiKit.dp(service, topMarginDp)
             }
-            makeDraggable(this, rail, lp, onClick = onClick)
+            makeDraggable(this, rail, lp, onClick = onClick, onLongClick = onLongClick)
         }
 
         // 1. 启动 / 暂停 / 继续 (Top highlighted green/red/amber pill)
@@ -605,7 +726,7 @@ class OverlayController(
             label = "停止",
             bg = 0xFF991B1B.toInt(),
             heightPx = btnH,
-            topMarginDp = if (compactLandscape) 2 else 3
+            topMarginDp = spec.stopResetMarginDp
         ) {
             onStopRequest()
             Toast.makeText(service, "已停止并重置任务进度", Toast.LENGTH_SHORT).show()
@@ -622,7 +743,7 @@ class OverlayController(
         middleToolsContainer = middleBox
 
         // 2. 添加
-        val addBtn = makeItem(SidebarIconType.ADD_POINT, "添加", topMarginDp = if (compactLandscape) 5 else 7) {
+        val addBtn = makeItem(SidebarIconType.ADD_POINT, "添加", topMarginDp = spec.firstMiddleMarginDp) {
             if (running || paused) {
                 Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再编辑动作" else "请先暂停或停止任务再编辑动作", Toast.LENGTH_SHORT).show()
             } else {
@@ -630,8 +751,43 @@ class OverlayController(
             }
         }
 
-        // 3. 删除
-        val delBtn = makeItem(SidebarIconType.DEL_POINT, "删除") {
+        // 3. 删除 (短按删除最后一步；长按可一键清空全部动作点)
+        val delBtn = makeItem(
+            SidebarIconType.DEL_POINT,
+            "删除",
+            onLongClick = {
+                val task = currentTask ?: return@makeItem
+                if (running || paused) {
+                    Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再编辑动作" else "请先停止任务", Toast.LENGTH_SHORT).show()
+                    return@makeItem
+                }
+                if (task.actions.isEmpty()) {
+                    removeMarkers()
+                    Toast.makeText(service, "当前没有可清空的动作点", Toast.LENGTH_SHORT).show()
+                    return@makeItem
+                }
+                val confirmTv = TextView(uiContext()).apply {
+                    text = "确定清空当前方案「${task.name}」的全部 ${task.actions.size} 个动作点吗？"
+                    textSize = 13.5f
+                    setTextColor(UiKit.TEXT_PRIMARY)
+                    setPadding(0, UiKit.dp(service, 4), 0, UiKit.dp(service, 4))
+                }
+                showCompactOverlayDialog(
+                    title = "清空全部动作点",
+                    bodyContent = confirmTv,
+                    positiveLabel = "清空全部",
+                    onPositive = {
+                        if (controlBarView == null || isShutDown) return@showCompactOverlayDialog true
+                        task.actions.clear()
+                        commitOverlayEdit(task)
+                        rebuildMarkers()
+                        updateControlBarUi()
+                        Toast.makeText(service, "已清空全部动作点", Toast.LENGTH_SHORT).show()
+                        true
+                    }
+                )
+            }
+        ) {
             val task = currentTask ?: return@makeItem
             if (running || paused) {
                 Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再编辑动作" else "请先停止任务", Toast.LENGTH_SHORT).show()
@@ -642,8 +798,9 @@ class OverlayController(
                 commitOverlayEdit(task)
                 rebuildMarkers()
                 updateControlBarUi()
-                Toast.makeText(service, "已删除最后一个动作（剩余 ${task.actions.size} 步）", Toast.LENGTH_SHORT).show()
+                Toast.makeText(service, "已删除最后一个动作（剩余 ${task.actions.size} 步，长按可清空）", Toast.LENGTH_SHORT).show()
             } else {
+                removeMarkers()
                 Toast.makeText(service, "当前没有可删除的动作", Toast.LENGTH_SHORT).show()
             }
         }
@@ -708,14 +865,16 @@ class OverlayController(
         val foldDivider = View(service).apply {
             setBackgroundColor(0x26FFFFFF)
             layoutParams = LinearLayout.LayoutParams(
-                btnW - UiKit.dp(service, 14),
+                (btnW - UiKit.dp(service, if (compactLandscape) 10 else 14)).coerceAtLeast(UiKit.dp(service, 16)),
                 UiKit.dp(service, 1).coerceAtLeast(1)
             ).apply {
-                topMargin = UiKit.dp(service, if (compactLandscape) 3 else 5)
-                bottomMargin = UiKit.dp(service, if (compactLandscape) 2 else 3)
+                topMargin = UiKit.dp(service, spec.dividerTopDp)
+                bottomMargin = UiKit.dp(service, spec.dividerBotDp)
             }
         }
+        foldDividerView = foldDivider
 
+        middleItemButtons = listOf(addBtn, delBtn, settingsBtn, recordBtn, toggleHideBtn, saveExitBtn)
         middleBox.addView(addBtn)
         middleBox.addView(delBtn)
         middleBox.addView(settingsBtn)
@@ -733,8 +892,8 @@ class OverlayController(
             iconColor = 0xD4E2E8F0.toInt(),
             labelColor = 0xC4CBD5E1.toInt()
         ).apply {
-            layoutParams = LinearLayout.LayoutParams(btnW, UiKit.dp(service, if (compactLandscape) 34 else 38)).apply {
-                topMargin = UiKit.dp(service, 1)
+            layoutParams = LinearLayout.LayoutParams(btnW, UiKit.dp(service, spec.foldBtnHDp)).apply {
+                topMargin = UiKit.dp(service, spec.foldTopMarginDp)
             }
             makeDraggable(this, rail, lp, onClick = { setPanelCollapsed(!panelCollapsed) })
         }
@@ -753,7 +912,8 @@ class OverlayController(
             panelCollapsed = true
             middleBox.visibility = View.GONE
             toggleFoldBtn.updateVisual(icon = SidebarIconType.UNFOLD_DOWN, text = "展开")
-            lp.y = ((sh - UiKit.dp(service, 104)) / 2).coerceIn(UiKit.dp(service, 12), (sh - UiKit.dp(service, 104)).coerceAtLeast(12))
+            val collapsedH = UiKit.dp(service, spec.estimatedHeightDp(collapsed = true, paused = false))
+            lp.y = ((sh - collapsedH) / 2).coerceIn(UiKit.dp(service, 8), (sh - collapsedH - UiKit.dp(service, 8)).coerceAtLeast(UiKit.dp(service, 8)))
         }
 
         rail.scaleX = 0.86f
@@ -761,6 +921,14 @@ class OverlayController(
         rail.alpha = 0f
         if (!safeAdd(rail, lp)) {
             Log.e(TAG, "Failed to attach floating control bar")
+            controlBarRail = null
+            playStopBtn = null
+            stopResetBtn = null
+            hideBtn = null
+            foldBtn = null
+            middleToolsContainer = null
+            middleItemButtons = emptyList()
+            foldDividerView = null
             return false
         }
         rail.animate()
@@ -784,12 +952,13 @@ class OverlayController(
         panelCollapsed = collapsed
         val box = middleToolsContainer
         if (box != null) {
-            box.animate().cancel()
+            box.animate().withEndAction(null).cancel()
             if (collapsed) {
                 box.animate()
                     .alpha(0f)
                     .setDuration(140L)
                     .withEndAction {
+                        if (!panelCollapsed || controlBarView == null) return@withEndAction
                         box.visibility = View.GONE
                         val v = controlBarView
                         val lp = controlBarParams
@@ -802,13 +971,8 @@ class OverlayController(
                 val v = controlBarView
                 val lp = controlBarParams
                 if (v != null && lp != null) {
-                    val (_, sh) = TaskStore.screenSize(service)
-                    val compactLandscape = sh < UiKit.dp(service, 460)
-                    val estExpandedH = UiKit.dp(service, if (compactLandscape) 364 else 446) +
-                        if (paused) UiKit.dp(service, 50) else 0
-                    val maxY = (sh - estExpandedH - UiKit.dp(service, 8)).coerceAtLeast(UiKit.dp(service, 8))
-                    if (lp.y > maxY) lp.y = maxY
-                    safeUpdate(v, lp)
+                    // Always re-apply current orientation density & clamp Y so bottom items (折叠) are never clipped
+                    clampControlBarPosition(v, lp, collapsed = false)
                 }
                 box.animate()
                     .alpha(1f)
@@ -959,12 +1123,17 @@ class OverlayController(
         }
         card.addView(footer)
 
+        dismissActiveDialog()
         val dialog = Dialog(ctx).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
             setContentView(card)
             setCanceledOnTouchOutside(true)
         }
         dialogRef = dialog
+        activeDialog = dialog
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
+        }
 
         val targetW = if (isLandscape) {
             (sw * landscapeWidthFraction).toInt().coerceIn(
@@ -1140,11 +1309,12 @@ class OverlayController(
             container.addView(rSwVolStop)
         }
 
-        showCompactOverlayDialog(
+        val dlg = showCompactOverlayDialog(
             title = "快捷设置",
             bodyContent = container,
             positiveLabel = "保存",
             onPositive = {
+                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog true
                 val loopParsed = InputBounds.parseClampedInt(etLoop.text.toString(), 0, InputBounds.MAX_LOOP_COUNT, task.loopCount)
                 if (loopParsed.invalid || loopParsed.overflowed) {
                     Toast.makeText(
@@ -1203,10 +1373,14 @@ class OverlayController(
             },
             landscapeWidthFraction = 0.64f,
             landscapeMaxWidthDp = 560
-        ).setOnDismissListener {
-            val savedSize = TaskStore.loadSettings(service).markerSizeDp
-            if (appliedMarkerSizeDp != savedSize && !running) {
-                resizePointMarkersInPlace(savedSize)
+        )
+        dlg.setOnDismissListener {
+            if (activeDialog === dlg) activeDialog = null
+            if (controlBarView != null && !isShutDown) {
+                val savedSize = TaskStore.loadSettings(service).markerSizeDp
+                if (appliedMarkerSizeDp != savedSize && !running) {
+                    resizePointMarkersInPlace(savedSize)
+                }
             }
         }
     }
@@ -1225,6 +1399,8 @@ class OverlayController(
 
     private fun rebuildMarkers(overrideSizeDp: Int? = null) {
         removeMarkers()
+        // Hard invariant: never attach floating target markers unless the floating sidebar is actively open
+        if (controlBarView == null || isShutDown) return
         val task = currentTask ?: return
         val settings = TaskStore.loadSettings(service)
         val sizeDp = (overrideSizeDp ?: settings.markerSizeDp).coerceIn(
@@ -1274,8 +1450,9 @@ class OverlayController(
                             showActionEditDialog(idx, a)
                         }
                     )
-                    safeAdd(view, lp)
-                    markers.add(AttachedMarker(view, lp))
+                    if (safeAdd(view, lp)) {
+                        markers.add(AttachedMarker(view, lp))
+                    }
                 }
                 ActionType.MULTI_TOUCH -> {
                     if (action.multiPoints.isEmpty()) {
@@ -1358,8 +1535,9 @@ class OverlayController(
                 showActionEditDialog(actionIdx, a)
             }
         )
-        safeAdd(view, lp)
-        markers.add(AttachedMarker(view, lp, getCenter = getPos))
+        if (safeAdd(view, lp)) {
+            markers.add(AttachedMarker(view, lp, getCenter = getPos))
+        }
     }
 
     private fun refreshSwipeLines() {
@@ -1430,14 +1608,25 @@ class OverlayController(
         handle: View,
         target: View,
         lp: WindowManager.LayoutParams,
-        onClick: (() -> Unit)?
+        onClick: (() -> Unit)?,
+        onLongClick: (() -> Unit)? = null
     ) {
         var downRawX = 0f
         var downRawY = 0f
         var initX = 0
         var initY = 0
         var moved = false
+        var longPressed = false
         val slop = UiKit.dpF(service, 8f)
+        val longPressRunnable = Runnable {
+            if (!moved && onLongClick != null) {
+                longPressed = true
+                (handle as? SidebarIconButton)?.setPressedVisual(false)
+                handle.animate().cancel()
+                handle.animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
+                onLongClick.invoke()
+            }
+        }
 
         handle.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
@@ -1447,7 +1636,12 @@ class OverlayController(
                     initX = lp.x
                     initY = lp.y
                     moved = false
-                    if (onClick != null) {
+                    longPressed = false
+                    if (onLongClick != null) {
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        mainHandler.postDelayed(longPressRunnable, 520L)
+                    }
+                    if (onClick != null || onLongClick != null) {
                         (v as? SidebarIconButton)?.setPressedVisual(true)
                         v.animate().cancel()
                         v.animate()
@@ -1462,20 +1656,29 @@ class OverlayController(
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.rawX - downRawX
                     val dy = ev.rawY - downRawY
-                    if (abs(dx) > slop || abs(dy) > slop) moved = true
+                    if (abs(dx) > slop || abs(dy) > slop) {
+                        if (!moved) {
+                            moved = true
+                            mainHandler.removeCallbacks(longPressRunnable)
+                        }
+                    }
                     if (moved) {
-                        if (onClick != null) {
+                        if (onClick != null || onLongClick != null) {
                             (v as? SidebarIconButton)?.setPressedVisual(false)
                             v.animate().scaleX(1f).scaleY(1f).setDuration(100L).start()
                         }
-                        lp.x = (initX + dx).roundToInt()
-                        lp.y = (initY + dy).roundToInt()
+                        val (sw, sh) = TaskStore.screenSize(service)
+                        val tw = target.width.coerceAtLeast(UiKit.dp(service, 50))
+                        val th = target.height.coerceAtLeast(UiKit.dp(service, 80))
+                        lp.x = (initX + dx).roundToInt().coerceIn(0, (sw - tw).coerceAtLeast(0))
+                        lp.y = (initY + dy).roundToInt().coerceIn(0, (sh - th).coerceAtLeast(0))
                         safeUpdate(target, lp)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (onClick != null) {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (onClick != null || onLongClick != null) {
                         (v as? SidebarIconButton)?.setPressedVisual(false)
                         v.animate().cancel()
                         v.animate()
@@ -1485,7 +1688,9 @@ class OverlayController(
                             .setInterpolator(OvershootInterpolator(2.5f))
                             .start()
                     }
-                    if (ev.actionMasked == MotionEvent.ACTION_UP && !moved) onClick?.invoke()
+                    if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && !longPressed) {
+                        onClick?.invoke()
+                    }
                     true
                 }
                 else -> false
@@ -1507,6 +1712,15 @@ class OverlayController(
         var pickerDialog: Dialog? = null
 
         fun addType(type: ActionType) {
+            if (controlBarView == null || isShutDown) {
+                pickerDialog?.dismiss()
+                return
+            }
+            if (task.actions.isEmpty()) {
+                // Anchor reference resolution to the orientation where the user first places markers
+                task.refWidth = sw
+                task.refHeight = sh
+            }
             val action = when (type) {
                 ActionType.SINGLE_CLICK -> ClickAction(
                     type = type, x = cx, y = cy,
@@ -1641,6 +1855,7 @@ class OverlayController(
             bodyContent = container,
             positiveLabel = "保存",
             onPositive = {
+                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog true
                 val repParsed = InputBounds.parseClampedInt(etRepeat.text.toString(), 1, InputBounds.MAX_REPEAT_COUNT, action.repeatCount)
                 if (repParsed.invalid || repParsed.overflowed) {
                     Toast.makeText(service, "重复次数超出范围（支持 1~${InputBounds.MAX_REPEAT_COUNT}）", Toast.LENGTH_SHORT).show()
@@ -1661,6 +1876,7 @@ class OverlayController(
             },
             neutralLabel = "删除此步",
             onNeutral = {
+                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog
                 if (index in task.actions.indices) {
                     task.actions.removeAt(index)
                     commitOverlayEdit(task)
@@ -1744,19 +1960,27 @@ class OverlayController(
     }
 
     private fun hideSidebarAndMarkersTemporarily() {
+        dismissActiveDialog()
         removeMarkers()
         controlBarView?.let { safeRemove(it) }
         controlBarView = null
+        controlBarRail = null
         controlBarParams = null
         playStopBtn = null
+        stopResetBtn = null
         hideBtn = null
         foldBtn = null
         middleToolsContainer = null
+        middleItemButtons = emptyList()
+        foldDividerView = null
+        railCompactMode = false
         panelCollapsed = false
         swipeLinesView?.visibility = View.GONE
     }
 
     fun startRecording(onComplete: (ClickTask) -> Unit) {
+        if (isShutDown) return
+        val recGen = ++recordingGeneration
         dismissRecorder()
         savedTaskBeforeRecord = currentTask?.deepCopy()
         hideSidebarAndMarkersTemporarily()
@@ -1766,7 +1990,10 @@ class OverlayController(
             runRecorderBg {
                 val started = ShizukuManager.startTouchRecording()
                 mainHandler.post {
-                    if (isShutDown) return@post
+                    if (isShutDown || recGen != recordingGeneration) {
+                        if (started) runRecorderBg { ShizukuManager.stopTouchRecording() }
+                        return@post
+                    }
                     if (started) {
                         attachRecorderUi(shizukuPassThrough = true, onComplete = onComplete)
                     } else {
@@ -1962,6 +2189,7 @@ class OverlayController(
             )
             try {
                 targetWm.addView(captureView, captureLp)
+                recordAttachedWindow(captureView, targetWm)
                 recorderCanvas = captureView
             } catch (e: Exception) {
                 Log.w(TAG, "Recorder capture addView failed on type=$targetType: ${e.message}")
@@ -1971,14 +2199,16 @@ class OverlayController(
                     touchable = true
                 )
                 if (safeAdd(captureView, fallbackLp)) {
-                    recorderWm = wm()
+                    recorderWm = lookupWindowManager(captureView) ?: wm()
                     recorderCanvas = captureView
                 }
             }
         }
 
+        val barTargetWm = recorderWm ?: targetWm
         try {
-            (recorderWm ?: targetWm).addView(bar, barLp)
+            barTargetWm.addView(bar, barLp)
+            recordAttachedWindow(bar, barTargetWm)
             recorderBar = bar
             recorderBarParams = barLp
         } catch (e: Exception) {
@@ -1988,7 +2218,7 @@ class OverlayController(
                 y = barLp.y
             }
             if (safeAdd(bar, fallbackLp)) {
-                recorderWm = wm()
+                recorderWm = lookupWindowManager(bar) ?: wm()
                 recorderBar = bar
                 recorderBarParams = fallbackLp
             }
@@ -2077,26 +2307,24 @@ class OverlayController(
 
         val barView = recorderBar
         val canvasView = recorderCanvas
-        if (barView != null || canvasView != null) {
-            val rWm = recorderWm ?: wm()
-            barView?.let { v ->
-                runCatching { if (v.isAttachedToWindow) rWm.removeViewImmediate(v) }
-            }
-            canvasView?.let { v ->
-                runCatching { if (v.isAttachedToWindow) rWm.removeViewImmediate(v) }
-            }
-        }
         recorderBar = null
         recorderBarParams = null
         recorderCanvas = null
         recorderWm = null
+        barView?.let { safeRemove(it) }
+        canvasView?.let { safeRemove(it) }
         touchIndicatorView?.visibility = View.GONE
     }
 
     private fun safeAdd(v: View, lp: WindowManager.LayoutParams): Boolean {
+        if (lookupWindowManager(v) != null) {
+            safeRemove(v)
+        }
         // 1. Primary attempt with Accessibility WindowContext / TYPE_ACCESSIBILITY_OVERLAY
         try {
-            wm().addView(v, lp)
+            val primaryWm = wm()
+            primaryWm.addView(v, lp)
+            recordAttachedWindow(v, primaryWm)
             return true
         } catch (e: Exception) {
             Log.w(TAG, "addView(type=${lp.type}) failed: ${e.javaClass.simpleName}: ${e.message}")
@@ -2110,6 +2338,7 @@ class OverlayController(
             directWm.addView(v, lp)
             cachedWm = directWm
             activeOverlayType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            recordAttachedWindow(v, directWm)
             return true
         } catch (e: Exception) {
             Log.w(TAG, "Retry direct AccessibilityService addView failed: ${e.javaClass.simpleName}: ${e.message}")
@@ -2126,6 +2355,7 @@ class OverlayController(
                 appWm.addView(v, lp)
                 cachedWm = appWm
                 activeOverlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                recordAttachedWindow(v, appWm)
                 Log.i(TAG, "Fallback to TYPE_APPLICATION_OVERLAY succeeded")
                 return true
             } catch (e: Exception) {
@@ -2137,21 +2367,171 @@ class OverlayController(
 
     private fun safeUpdate(v: View, lp: WindowManager.LayoutParams) {
         try {
-            if (v.isAttachedToWindow) wm().updateViewLayout(v, lp)
+            val owner = lookupWindowManager(v) ?: wm()
+            if (v.isAttachedToWindow) owner.updateViewLayout(v, lp)
         } catch (e: Exception) {
             Log.w(TAG, "updateViewLayout failed: ${e.message}")
         }
     }
 
     private fun safeRemove(v: View) {
-        try {
-            if (v.isAttachedToWindow) wm().removeViewImmediate(v)
-        } catch (e: Exception) {
-            Log.w(TAG, "removeViewImmediate failed: ${e.message}")
+        val ownerWm = unrecordAttachedWindow(v)
+        detachViewFromWindowManagers(v, ownerWm, cachedWm, service)
+    }
+
+    data class SidebarLayoutSpec(
+        val railPadDp: Int,
+        val outerCornerDp: Float,
+        val innerCornerDp: Float,
+        val btnWDp: Int,
+        val topBtnHDp: Int,
+        val btnHDp: Int,
+        val foldBtnHDp: Int,
+        val stopResetMarginDp: Int,
+        val firstMiddleMarginDp: Int,
+        val itemMarginDp: Int,
+        val dividerTopDp: Int,
+        val dividerBotDp: Int,
+        val foldTopMarginDp: Int
+    ) {
+        val totalWidthDp: Int
+            get() = btnWDp + railPadDp * 2
+
+        fun estimatedHeightDp(collapsed: Boolean, paused: Boolean): Int {
+            var h = railPadDp * 2 + topBtnHDp + foldTopMarginDp + foldBtnHDp
+            if (paused) {
+                h += stopResetMarginDp + btnHDp
+            }
+            if (!collapsed) {
+                // 6 middle tool buttons + 1dp hairline divider with top/bottom margins
+                h += firstMiddleMarginDp + btnHDp * 6 + itemMarginDp * 5 + dividerTopDp + 1 + dividerBotDp
+            }
+            return h
         }
     }
 
     companion object {
         private const val TAG = "PureClickerOverlay"
+        private val windowLock = Any()
+        private val globalAttachedWindows = LinkedHashMap<View, WindowManager>()
+
+        fun isCompactHeightDp(screenHeightDp: Float): Boolean = screenHeightDp < 520f
+
+        fun sidebarSpec(compact: Boolean): SidebarLayoutSpec = if (compact) {
+            // Compact landscape rail: ~298dp expanded (334dp paused) — fits cleanly even on 360dp short landscape phones!
+            SidebarLayoutSpec(
+                railPadDp = 4,
+                outerCornerDp = 15f,
+                innerCornerDp = 11f,
+                btnWDp = 46,
+                topBtnHDp = 42,
+                btnHDp = 34,
+                foldBtnHDp = 30,
+                stopResetMarginDp = 2,
+                firstMiddleMarginDp = 3,
+                itemMarginDp = 1,
+                dividerTopDp = 2,
+                dividerBotDp = 1,
+                foldTopMarginDp = 1
+            )
+        } else {
+            // Full Apple Liquid Glass portrait/tablet rail: ~431dp expanded
+            SidebarLayoutSpec(
+                railPadDp = 6,
+                outerCornerDp = 20f,
+                innerCornerDp = 14f,
+                btnWDp = 56,
+                topBtnHDp = 54,
+                btnHDp = 46,
+                foldBtnHDp = 38,
+                stopResetMarginDp = 3,
+                firstMiddleMarginDp = 7,
+                itemMarginDp = 2,
+                dividerTopDp = 5,
+                dividerBotDp = 3,
+                foldTopMarginDp = 1
+            )
+        }
+
+        private fun recordAttachedWindow(view: View, manager: WindowManager) {
+            synchronized(windowLock) {
+                globalAttachedWindows[view] = manager
+            }
+        }
+
+        private fun lookupWindowManager(view: View): WindowManager? =
+            synchronized(windowLock) { globalAttachedWindows[view] }
+
+        private fun unrecordAttachedWindow(view: View): WindowManager? =
+            synchronized(windowLock) { globalAttachedWindows.remove(view) }
+
+        fun purgeAllTrackedWindows(context: Context? = null) {
+            val snapshot = synchronized(windowLock) {
+                val list = globalAttachedWindows.entries.map { it.key to it.value }
+                globalAttachedWindows.clear()
+                list
+            }
+            if (snapshot.isEmpty()) return
+            Log.i(TAG, "Purging ${snapshot.size} tracked overlay window(s)")
+            for ((view, ownerWm) in snapshot) {
+                detachViewFromWindowManagers(view, ownerWm, null, context)
+            }
+        }
+
+        private fun cancelAllViewAnimations(v: View) {
+            runCatching { v.animate().cancel() }
+            if (v is ViewGroup) {
+                runCatching { v.layoutTransition = null }
+                for (i in 0 until v.childCount) {
+                    cancelAllViewAnimations(v.getChildAt(i))
+                }
+            }
+        }
+
+        private fun detachViewFromWindowManagers(
+            v: View,
+            ownerWm: WindowManager?,
+            fallbackWm: WindowManager?,
+            context: Context?
+        ) {
+            cancelAllViewAnimations(v)
+            runCatching { v.visibility = View.GONE }
+
+            // Collect distinct WindowManager candidates, prioritizing the exact owner WM that called addView()
+            val candidates = LinkedHashSet<WindowManager>()
+            if (ownerWm != null) candidates.add(ownerWm)
+            if (fallbackWm != null) candidates.add(fallbackWm)
+            if (context != null) {
+                runCatching { (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.let { candidates.add(it) } }
+                runCatching { (context.applicationContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.let { candidates.add(it) } }
+            }
+
+            // NEVER gate removal on v.isAttachedToWindow: freshly added views (before first vsync traversal)
+            // have isAttachedToWindow == false yet are already registered in WindowManagerGlobal!
+            for (mgr in candidates) {
+                val removedImm = try {
+                    mgr.removeViewImmediate(v)
+                    true
+                } catch (_: IllegalArgumentException) {
+                    // Not registered under this WM / already removed
+                    false
+                } catch (e: Exception) {
+                    Log.w(TAG, "removeViewImmediate failed: ${e.javaClass.simpleName}: ${e.message}")
+                    false
+                }
+                if (removedImm) return
+
+                val removedAsync = try {
+                    mgr.removeView(v)
+                    true
+                } catch (_: IllegalArgumentException) {
+                    false
+                } catch (e: Exception) {
+                    Log.w(TAG, "removeView fallback failed: ${e.javaClass.simpleName}: ${e.message}")
+                    false
+                }
+                if (removedAsync) return
+            }
+        }
     }
 }

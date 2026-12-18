@@ -593,13 +593,16 @@ class TaskEditorActivity : Activity() {
                                 dragIdx++
                                 task.actions.add(dragIdx, moved)
                                 downRawY = ev.rawY
-                                renderSteps()
+                                // Swap view in-place so continuous multi-row drag keeps receiving touch events
+                                stepsContainer.removeView(rowWrapper)
+                                stepsContainer.addView(rowWrapper, dragIdx.coerceIn(0, stepsContainer.childCount))
                             } else if (dy < -rowH * 0.65f && dragIdx > 0) {
                                 val moved = task.actions.removeAt(dragIdx)
                                 dragIdx--
                                 task.actions.add(dragIdx, moved)
                                 downRawY = ev.rawY
-                                renderSteps()
+                                stepsContainer.removeView(rowWrapper)
+                                stepsContainer.addView(rowWrapper, dragIdx.coerceIn(0, stepsContainer.childCount))
                             }
                         }
                         true
@@ -608,7 +611,9 @@ class TaskEditorActivity : Activity() {
                         mainScroll.requestDisallowInterceptTouchEvent(false)
                         rowWrapper.setBackgroundColor(Color.TRANSPARENT)
                         rowWrapper.elevation = 0f
-                        if (!dragging && ev.actionMasked == MotionEvent.ACTION_UP) {
+                        if (dragging) {
+                            renderSteps()
+                        } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
                             val liveIdx = task.actions.indexOfFirst { it.id == action.id }
                             if (liveIdx >= 0) showStepQuickMenu(liveIdx)
                         }

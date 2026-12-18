@@ -448,10 +448,11 @@ class SidebarIconButton(
         if (w <= 0f || h <= 0f) return
         val u = UiKit.dpF(context, 1f)
         val isFilledTile = tileBgColor != Color.TRANSPARENT
-        // Concentric inner corner radius (matches outer rail radius - rail padding)
+        val isCompactTile = w < 50f * u || h < 40f * u
+        // Concentric inner corner radius (matches outer rail radius - rail padding: 14+6=20dp, 11+4=15dp)
         val r = when {
-            isFilledTile -> if (w < 51f * u) 12f * u else 14f * u
-            else -> 11f * u
+            isFilledTile -> if (w < 50f * u) 11f * u else 14f * u
+            else -> if (isCompactTile) 9f * u else 11f * u
         }
 
         if (isFilledTile) {
@@ -493,53 +494,59 @@ class SidebarIconButton(
 
         val cx = w / 2f
         val isFoldToggle = iconType == SidebarIconType.FOLD_UP || iconType == SidebarIconType.UNFOLD_DOWN
+        val s = when {
+            isFilledTile -> minOf(w / (54f * u), h / (52f * u)).coerceIn(0.78f, 1.0f)
+            isFoldToggle -> (h / (36f * u)).coerceIn(0.80f, 1.0f)
+            else -> (h / (44f * u)).coerceIn(0.75f, 1.0f)
+        }
         val cy = when {
             isFilledTile -> h * 0.35f
-            isFoldToggle -> h * 0.34f
-            else -> h * 0.36f
+            isFoldToggle -> h * 0.33f
+            else -> h * 0.35f
         }
         strokePaint.color = iconColor
         strokePaint.strokeWidth = when (iconType) {
-            SidebarIconType.SETTINGS -> 1.42f * u
-            SidebarIconType.FOLD_UP, SidebarIconType.UNFOLD_DOWN -> 1.55f * u
-            else -> 1.58f * u
+            SidebarIconType.SETTINGS -> (1.42f * s).coerceAtLeast(1.15f) * u
+            SidebarIconType.FOLD_UP, SidebarIconType.UNFOLD_DOWN -> (1.55f * s).coerceAtLeast(1.25f) * u
+            else -> (1.58f * s).coerceAtLeast(1.25f) * u
         }
         fillPaint.color = iconColor
         textPaint.color = labelColor
         textPaint.textSize = when {
-            isFilledTile -> 10.6f * u
-            label.length >= 4 -> 9.2f * u
-            isFoldToggle -> 9.4f * u
-            else -> 9.8f * u
+            isFilledTile -> (10.6f * s).coerceAtLeast(8.8f) * u
+            label.length >= 4 -> (9.2f * s).coerceAtLeast(7.8f) * u
+            isFoldToggle -> (9.4f * s).coerceAtLeast(8.0f) * u
+            else -> (9.8f * s).coerceAtLeast(8.3f) * u
         }
 
+        val su = u * s
         when (iconType) {
             SidebarIconType.PLAY, SidebarIconType.STOP -> {
-                UiKit.drawPlayPauseMorph(canvas, cx, cy, 8.2f * u, morphProgress, fillPaint)
+                UiKit.drawPlayPauseMorph(canvas, cx, cy, 8.2f * su, morphProgress, fillPaint)
             }
             SidebarIconType.STOP_SQUARE -> {
-                val half = 5.6f * u
+                val half = 5.6f * su
                 canvas.drawRoundRect(
                     cx - half, cy - half, cx + half, cy + half,
-                    2.4f * u, 2.4f * u, fillPaint
+                    2.4f * su, 2.4f * su, fillPaint
                 )
             }
             SidebarIconType.ADD_POINT -> {
                 // Apple SF-Symbols plus.circle (⊕)
-                canvas.drawCircle(cx, cy, 7.2f * u, strokePaint)
-                canvas.drawLine(cx - 3.3f * u, cy, cx + 3.3f * u, cy, strokePaint)
-                canvas.drawLine(cx, cy - 3.3f * u, cx, cy + 3.3f * u, strokePaint)
+                canvas.drawCircle(cx, cy, 7.2f * su, strokePaint)
+                canvas.drawLine(cx - 3.3f * su, cy, cx + 3.3f * su, cy, strokePaint)
+                canvas.drawLine(cx, cy - 3.3f * su, cx, cy + 3.3f * su, strokePaint)
             }
             SidebarIconType.DEL_POINT -> {
                 // Apple SF-Symbols minus.circle (⊖)
-                canvas.drawCircle(cx, cy, 7.2f * u, strokePaint)
-                canvas.drawLine(cx - 3.3f * u, cy, cx + 3.3f * u, cy, strokePaint)
+                canvas.drawCircle(cx, cy, 7.2f * su, strokePaint)
+                canvas.drawLine(cx - 3.3f * su, cy, cx + 3.3f * su, cy, strokePaint)
             }
             SidebarIconType.SETTINGS -> {
                 // Apple SF-Symbols 8-tooth gearshape
-                val innerR = 2.8f * u
-                val baseR = 5.4f * u
-                val tipR = 7.4f * u
+                val innerR = 2.8f * su
+                val baseR = 5.4f * su
+                val tipR = 7.4f * su
                 val gear = Path()
                 val steps = 16
                 for (i in 0 until steps) {
@@ -556,21 +563,21 @@ class SidebarIconButton(
             SidebarIconType.RECORD -> {
                 // Apple SF-Symbols sleek rounded video camera with centered play glyph
                 canvas.drawRoundRect(
-                    cx - 7.8f * u, cy - 4.8f * u, cx + 3.6f * u, cy + 4.8f * u,
-                    2.6f * u, 2.6f * u, strokePaint
+                    cx - 7.8f * su, cy - 4.8f * su, cx + 3.6f * su, cy + 4.8f * su,
+                    2.6f * su, 2.6f * su, strokePaint
                 )
                 val lens = Path().apply {
-                    moveTo(cx + 4.0f * u, cy - 2.0f * u)
-                    lineTo(cx + 7.8f * u, cy - 4.1f * u)
-                    lineTo(cx + 7.8f * u, cy + 4.1f * u)
-                    lineTo(cx + 4.0f * u, cy + 2.0f * u)
+                    moveTo(cx + 4.0f * su, cy - 2.0f * su)
+                    lineTo(cx + 7.8f * su, cy - 4.1f * su)
+                    lineTo(cx + 7.8f * su, cy + 4.1f * su)
+                    lineTo(cx + 4.0f * su, cy + 2.0f * su)
                     close()
                 }
                 canvas.drawPath(lens, strokePaint)
                 val tri = Path().apply {
-                    moveTo(cx - 3.4f * u, cy - 2.2f * u)
-                    lineTo(cx + 0.6f * u, cy)
-                    lineTo(cx - 3.4f * u, cy + 2.2f * u)
+                    moveTo(cx - 3.4f * su, cy - 2.2f * su)
+                    lineTo(cx + 0.6f * su, cy)
+                    lineTo(cx - 3.4f * su, cy + 2.2f * su)
                     close()
                 }
                 canvas.drawPath(tri, fillPaint)
@@ -578,55 +585,55 @@ class SidebarIconButton(
             SidebarIconType.HIDE_TARGETS -> {
                 // Apple SF-Symbols eye.slash (almond eye + pupil + clean diagonal slash)
                 val eye = Path().apply {
-                    moveTo(cx - 8.2f * u, cy)
-                    quadTo(cx, cy - 6.8f * u, cx + 8.2f * u, cy)
-                    quadTo(cx, cy + 6.8f * u, cx - 8.2f * u, cy)
+                    moveTo(cx - 8.2f * su, cy)
+                    quadTo(cx, cy - 6.8f * su, cx + 8.2f * su, cy)
+                    quadTo(cx, cy + 6.8f * su, cx - 8.2f * su, cy)
                 }
                 canvas.drawPath(eye, strokePaint)
-                canvas.drawCircle(cx, cy, 2.5f * u, strokePaint)
-                canvas.drawLine(cx - 6.8f * u, cy - 6.4f * u, cx + 6.8f * u, cy + 6.4f * u, strokePaint)
+                canvas.drawCircle(cx, cy, 2.5f * su, strokePaint)
+                canvas.drawLine(cx - 6.8f * su, cy - 6.4f * su, cx + 6.8f * su, cy + 6.4f * su, strokePaint)
             }
             SidebarIconType.SHOW_TARGETS -> {
                 // Apple SF-Symbols open eye
                 val eye = Path().apply {
-                    moveTo(cx - 8.2f * u, cy)
-                    quadTo(cx, cy - 6.8f * u, cx + 8.2f * u, cy)
-                    quadTo(cx, cy + 6.8f * u, cx - 8.2f * u, cy)
+                    moveTo(cx - 8.2f * su, cy)
+                    quadTo(cx, cy - 6.8f * su, cx + 8.2f * su, cy)
+                    quadTo(cx, cy + 6.8f * su, cx - 8.2f * su, cy)
                 }
                 canvas.drawPath(eye, strokePaint)
-                canvas.drawCircle(cx, cy, 2.7f * u, strokePaint)
-                canvas.drawCircle(cx, cy, 1.1f * u, fillPaint)
+                canvas.drawCircle(cx, cy, 2.7f * su, strokePaint)
+                canvas.drawCircle(cx, cy, 1.1f * su, fillPaint)
             }
             SidebarIconType.SAVE_EXIT -> {
                 // Apple SF-Symbols power
-                tmpRect.set(cx - 6.6f * u, cy - 5.6f * u, cx + 6.6f * u, cy + 7.6f * u)
+                tmpRect.set(cx - 6.6f * su, cy - 5.6f * su, cx + 6.6f * su, cy + 7.6f * su)
                 canvas.drawArc(tmpRect, -50f, 280f, false, strokePaint)
-                canvas.drawLine(cx, cy - 8.0f * u, cx, cy - 1.2f * u, strokePaint)
+                canvas.drawLine(cx, cy - 8.0f * su, cx, cy - 1.2f * su, strokePaint)
             }
             SidebarIconType.FOLD_UP -> {
                 // Quiet minimalist Apple chevron.up
                 val p = Path().apply {
-                    moveTo(cx - 4.6f * u, cy + 2.2f * u)
-                    lineTo(cx, cy - 2.4f * u)
-                    lineTo(cx + 4.6f * u, cy + 2.2f * u)
+                    moveTo(cx - 4.6f * su, cy + 2.2f * su)
+                    lineTo(cx, cy - 2.4f * su)
+                    lineTo(cx + 4.6f * su, cy + 2.2f * su)
                 }
                 canvas.drawPath(p, strokePaint)
             }
             SidebarIconType.UNFOLD_DOWN -> {
                 // Quiet minimalist Apple chevron.down
                 val p = Path().apply {
-                    moveTo(cx - 4.6f * u, cy - 2.2f * u)
-                    lineTo(cx, cy + 2.4f * u)
-                    lineTo(cx + 4.6f * u, cy - 2.2f * u)
+                    moveTo(cx - 4.6f * su, cy - 2.2f * su)
+                    lineTo(cx, cy + 2.4f * su)
+                    lineTo(cx + 4.6f * su, cy - 2.2f * su)
                 }
                 canvas.drawPath(p, strokePaint)
             }
         }
 
         val textBaselineY = when {
-            isFilledTile -> h - 8.6f * u
-            isFoldToggle -> h - 5.2f * u
-            else -> h - 5.0f * u
+            isFilledTile -> h - (8.4f * s).coerceAtLeast(6.0f) * u
+            isFoldToggle -> h - (if (h < 34f * u) 3.8f else 5.2f) * u
+            else -> h - (if (h < 38f * u) 3.6f else 5.0f) * u
         }
         canvas.drawText(label, cx, textBaselineY, textPaint)
     }

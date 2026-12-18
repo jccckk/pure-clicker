@@ -6,6 +6,7 @@ import com.pure.clicker.model.ClickAction
 import com.pure.clicker.model.ClickTask
 import com.pure.clicker.model.GlobalSettings
 import com.pure.clicker.model.Point2D
+import com.pure.clicker.overlay.OverlayController
 import com.pure.clicker.util.InputBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,5 +160,30 @@ class ClickModelsTest {
         val portraitErr = GestureEngine.validateActionBounds(landscapeClick, 1, 900, 1600)
         assertNotNull(portraitErr)
         assertTrue(portraitErr!!.contains("1200"))
+    }
+
+    @Test
+    fun sidebarLayoutFitsCompactLandscapeAndMaintainsConcentricCorners() {
+        // OnePlus landscape height (1264px / 2.975 density = 424.9dp) and small 360dp phones trigger compact mode
+        assertTrue(OverlayController.isCompactHeightDp(424.9f))
+        assertTrue(OverlayController.isCompactHeightDp(360f))
+        assertFalse(OverlayController.isCompactHeightDp(600f))
+
+        val compact = OverlayController.sidebarSpec(compact = true)
+        val normal = OverlayController.sidebarSpec(compact = false)
+
+        // Exact Apple concentricity: outer radius == inner squircle radius + rail padding
+        assertEquals(compact.innerCornerDp + compact.railPadDp, compact.outerCornerDp, 0.01f)
+        assertEquals(normal.innerCornerDp + normal.railPadDp, normal.outerCornerDp, 0.01f)
+
+        // Compact expanded rail (even paused with extra 停止 button) must fit comfortably inside 360dp landscape height
+        val compactExpanded = compact.estimatedHeightDp(collapsed = false, paused = false)
+        val compactPaused = compact.estimatedHeightDp(collapsed = false, paused = true)
+        assertTrue("compactExpanded=$compactExpanded should be <= 320dp", compactExpanded <= 320)
+        assertTrue("compactPaused=$compactPaused should fit 360dp with margin", compactPaused <= 344)
+
+        // Normal portrait rail must fit comfortably inside 520dp+ screens
+        val normalExpanded = normal.estimatedHeightDp(collapsed = false, paused = false)
+        assertTrue("normalExpanded=$normalExpanded should be <= 460dp", normalExpanded <= 460)
     }
 }

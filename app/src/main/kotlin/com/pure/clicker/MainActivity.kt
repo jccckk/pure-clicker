@@ -92,6 +92,7 @@ class MainActivity : Activity() {
 
     private val serviceListener: () -> Unit = {
         runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
             refreshActivePlanCard()
             if (activeTab == 1) renderPlansList()
             syncAccessibilityState(allowAutoDialog = false)
