@@ -174,6 +174,7 @@ class OverlayController(
     private var railHorizontalMode: Boolean = false
     private var lastAutoCollapseOnLandscape: Boolean = true
     private var activeDialog: Dialog? = null
+    private var markersSuppressedForDialog: Boolean = false
 
     private data class AttachedMarker(
         val view: View,
@@ -562,6 +563,7 @@ class OverlayController(
         startedAsBlankDraft = isBlankDraft
         pendingExternalTask = null
         temporarilyHidden = false
+        markersSuppressedForDialog = false
         if (controlBarView == null) {
             // Sweep any stray/orphaned overlay windows before attaching a fresh control bar
             purgeAllTrackedWindows(service)
@@ -745,6 +747,7 @@ class OverlayController(
         startedAsBlankDraft = false
         pendingExternalTask = null
         temporarilyHidden = false
+        markersSuppressedForDialog = false
         running = false
         paused = false
         // Authoritative process-wide sweep: guarantees zero zombie markers or stale windows survive
@@ -1627,6 +1630,7 @@ class OverlayController(
             startedAsBlankDraft = false
             pendingExternalTask = null
             markersVisible = true
+            markersSuppressedForDialog = true
             rebuildMarkers()
             updateControlBarUi()
             onOverlayStateChanged()
@@ -1764,6 +1768,7 @@ class OverlayController(
                 startedAsBlankDraft = true
                 pendingExternalTask = null
                 markersVisible = true
+                markersSuppressedForDialog = true
                 rebuildMarkers()
                 updateControlBarUi()
                 onOverlayStateChanged()
@@ -1846,6 +1851,12 @@ class OverlayController(
 
         quickDlg?.setOnDismissListener {
             if (activeDialog === quickDlg) activeDialog = null
+            if (markersSuppressedForDialog) {
+                markersSuppressedForDialog = false
+                if (controlBarView != null && !isShutDown) {
+                    applyMarkerVisibility()
+                }
+            }
             if (controlBarView != null && !isShutDown) {
                 val savedSize = TaskStore.loadSettings(service).markerSizeDp
                 if (appliedMarkerSizeDp != savedSize && !running) {
@@ -1862,7 +1873,7 @@ class OverlayController(
     }
 
     private fun applyMarkerVisibility() {
-        val showMarkers = markersVisible && !temporarilyHidden
+        val showMarkers = markersVisible && !temporarilyHidden && !markersSuppressedForDialog
         val vis = if (showMarkers) View.VISIBLE else View.GONE
         for (m in markers) m.view.visibility = vis
         swipeLinesView?.visibility = if (!running && showMarkers && hasSwipeAction()) View.VISIBLE else View.GONE
@@ -1905,6 +1916,9 @@ class OverlayController(
                     val cfg = computeMarkerWindowConfig(isRunning = running, isPaused = paused, overlayType = overlayType())
                     val view = AreaTargetView(service, "${stepNum}区域", action.type.colorHex).apply {
                         alpha = cfg.alpha
+                        if (markersSuppressedForDialog || !markersVisible || temporarilyHidden) {
+                            visibility = View.GONE
+                        }
                     }
                     val lp = baseScreenParams(wPx, hPx, touchable = cfg.touchable).apply {
                         flags = cfg.flags
@@ -2016,6 +2030,9 @@ class OverlayController(
         val cfg = computeMarkerWindowConfig(isRunning = running, isPaused = paused, overlayType = overlayType())
         val view = TargetPointView(service, label, color, sizePx).apply {
             alpha = cfg.alpha
+            if (markersSuppressedForDialog || !markersVisible || temporarilyHidden) {
+                visibility = View.GONE
+            }
         }
         val lp = baseScreenParams(sizePx, sizePx, touchable = cfg.touchable).apply {
             flags = cfg.flags
