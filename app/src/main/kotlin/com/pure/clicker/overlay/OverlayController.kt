@@ -1273,9 +1273,8 @@ class OverlayController(
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = UiKit.dp(ctx, if (isLandscape) 6 else 8) }
+            ).apply { topMargin = UiKit.dp(ctx, if (isLandscape) 6 else 10) }
         }
-        container.addView(markerSizeSlider)
 
         // One-tap speed preset chips so gamers can adjust speed without opening keyboard
         val quickSpeedRow = LinearLayout(ctx).apply {
@@ -1345,6 +1344,7 @@ class OverlayController(
             container.addView(rSwLandFold)
             container.addView(rSwVolStop)
         }
+        container.addView(markerSizeSlider)
 
         val dlg = showCompactOverlayDialog(
             title = "快捷设置",

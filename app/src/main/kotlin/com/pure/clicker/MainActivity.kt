@@ -271,8 +271,7 @@ class MainActivity : Activity() {
             return container
         }
 
-        // Portrait: exact iPhone spatial composition matching reference mockup, with Test launcher docked directly below top-right button
-        val topRightTestBtn = buildTopRightTestButton()
+        // Portrait: exact iPhone spatial composition matching reference mockup
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -285,46 +284,11 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER
             ))
-            addView(topRightTestBtn, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
-            ).apply { topMargin = UiKit.dp(this@MainActivity, 6) })
         }
         root.addView(heroCenter)
         root.addView(planSection)
         root.addView(quickActions)
         return root
-    }
-
-    private fun buildTopRightTestButton(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
-        val circle = UiKit.makeIosCircleButton(
-            context = this@MainActivity,
-            icon = AppleIconType.TAB_TEST,
-            sizeDp = 40,
-            iconDp = 20,
-            fillColor = UiKit.IOS_CARD,
-            iconColor = UiKit.IOS_BLUE,
-            strokeColor = 0xFFE6ECF5.toInt(),
-            elevationDp = 4f
-        ) {
-            openActivityAnimated(Intent(this@MainActivity, TestActivity::class.java))
-        }
-        val label = TextView(this@MainActivity).apply {
-            text = "测试"
-            textSize = 10.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(UiKit.IOS_TEXT_SECONDARY)
-            gravity = Gravity.CENTER
-            setPadding(0, UiKit.dp(this@MainActivity, 3), 0, 0)
-        }
-        addView(circle)
-        addView(label)
-        setOnClickListener {
-            openActivityAnimated(Intent(this@MainActivity, TestActivity::class.java))
-        }
     }
 
     private fun buildHomeHeader(isLandscape: Boolean): LinearLayout {
@@ -372,49 +336,34 @@ class MainActivity : Activity() {
         titleCol.addView(titleTv)
         titleCol.addView(statusRow)
 
-        val settingsCircleBtn = UiKit.makeIosCircleButton(
-            context = this,
-            icon = AppleIconType.SLIDERS,
-            sizeDp = 40,
-            iconDp = 20,
-            fillColor = UiKit.IOS_CARD,
-            iconColor = UiKit.IOS_TEXT_PRIMARY,
-            strokeColor = 0xFFE6ECF5.toInt(),
-            elevationDp = 4f
-        ) {
-            openActivityAnimated(Intent(this, SettingsActivity::class.java))
+        // Top-right white Apple pill for 测试 (replaces duplicate settings button since 设置 is in bottom dock)
+        val testPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = UiKit.roundedBg(UiKit.IOS_CARD, UiKit.dpF(this@MainActivity, 20f), UiKit.dp(this@MainActivity, 1), 0xFFE6ECF5.toInt())
+            UiKit.applySoftShadow(this, elevationDp = 4f, shadowTint = 0xFF94A3B8.toInt())
+            setPadding(UiKit.dp(this@MainActivity, 12), 0, UiKit.dp(this@MainActivity, 14), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                UiKit.dp(this@MainActivity, 40)
+            )
+            addView(AppleIconView(this@MainActivity, AppleIconType.TAB_TEST, UiKit.IOS_BLUE, 2.0f), LinearLayout.LayoutParams(
+                UiKit.dp(this@MainActivity, 18), UiKit.dp(this@MainActivity, 18)
+            ).apply { marginEnd = UiKit.dp(this@MainActivity, 6) })
+            addView(TextView(this@MainActivity).apply {
+                text = "测试"
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.IOS_TEXT_PRIMARY)
+            })
+            UiKit.attachPressBounce(this, pressedScale = 0.92f)
+            setOnClickListener {
+                openActivityAnimated(Intent(this@MainActivity, TestActivity::class.java))
+            }
         }
 
         header.addView(titleCol)
-        if (isLandscape) {
-            // In landscape, dock a sleek white Apple Test pill inline left of settings circle so it never overlaps 切换>
-            val testPill = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                background = UiKit.roundedBg(UiKit.IOS_CARD, UiKit.dpF(this@MainActivity, 20f), UiKit.dp(this@MainActivity, 1), 0xFFE6ECF5.toInt())
-                UiKit.applySoftShadow(this, elevationDp = 4f, shadowTint = 0xFF94A3B8.toInt())
-                setPadding(UiKit.dp(this@MainActivity, 12), 0, UiKit.dp(this@MainActivity, 13), 0)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    UiKit.dp(this@MainActivity, 40)
-                ).apply { marginEnd = UiKit.dp(this@MainActivity, 10) }
-                addView(AppleIconView(this@MainActivity, AppleIconType.TAB_TEST, UiKit.IOS_BLUE, 2.0f), LinearLayout.LayoutParams(
-                    UiKit.dp(this@MainActivity, 18), UiKit.dp(this@MainActivity, 18)
-                ).apply { marginEnd = UiKit.dp(this@MainActivity, 6) })
-                addView(TextView(this@MainActivity).apply {
-                    text = "测试"
-                    textSize = 13f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(UiKit.IOS_TEXT_PRIMARY)
-                })
-                UiKit.attachPressBounce(this, pressedScale = 0.92f)
-                setOnClickListener {
-                    openActivityAnimated(Intent(this@MainActivity, TestActivity::class.java))
-                }
-            }
-            header.addView(testPill)
-        }
-        header.addView(settingsCircleBtn)
+        header.addView(testPill)
         return header
     }
 

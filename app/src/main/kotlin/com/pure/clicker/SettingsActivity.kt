@@ -293,23 +293,6 @@ class SettingsActivity : Activity() {
         presetCard.addView(presetRow)
         content.addView(presetCard)
 
-        // Section 2b: Live-Preview Marker Size Slider Card (persists immediately so newly added markers always stay 100% synced)
-        content.addView(sectionHeader("悬浮坐标点外观"))
-        markerSizeControl = MarkerSizeControlView(
-            context = this,
-            initialSizeDp = settings.markerSizeDp,
-            darkMode = false,
-            compact = isLandscape
-        ) { newDp ->
-            val cur = TaskStore.loadSettings(this)
-            if (cur.markerSizeDp != newDp) {
-                cur.markerSizeDp = newDp
-                TaskStore.saveSettings(this, cur)
-            }
-            ClickerAccessibilityService.instance?.previewOverlayMarkerSize(newDp)
-        }
-        content.addView(markerSizeControl)
-
         // Section 3: Timing & Anti-detection Grouped Inset Card
         content.addView(sectionHeader("动作默认参数与防检测"))
         val numCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 0, padV = 2, elevationDp = 4f)
@@ -409,6 +392,23 @@ class SettingsActivity : Activity() {
             }
         }
         content.addView(toggleCard)
+
+        // Section 4b: Live-Preview Marker Size Slider Card placed cleanly at the bottom of settings
+        content.addView(sectionHeader("悬浮坐标点外观"))
+        markerSizeControl = MarkerSizeControlView(
+            context = this,
+            initialSizeDp = settings.markerSizeDp,
+            darkMode = false,
+            compact = isLandscape
+        ) { newDp ->
+            val cur = TaskStore.loadSettings(this)
+            if (cur.markerSizeDp != newDp) {
+                cur.markerSizeDp = newDp
+                TaskStore.saveSettings(this, cur)
+            }
+            ClickerAccessibilityService.instance?.previewOverlayMarkerSize(newDp)
+        }
+        content.addView(markerSizeControl)
 
         // Section 5: About & Build Fingerprint
         content.addView(sectionHeader("关于与构建信息"))
