@@ -511,11 +511,8 @@ class ClickModelsTest {
             defaultPressDurationMs = 30L,
             defaultLongPressMs = 1200L,
             defaultSwipeDurationMs = 450L,
-            defaultLoopCount = 8,
-            overrideAllTasks = true
+            defaultLoopCount = 8
         )
-        assertFalse(GlobalSettings().overrideAllTasks)
-        assertTrue(settings.overrideAllTasks)
 
         val task = ClickTask(
             name = "旧方案",

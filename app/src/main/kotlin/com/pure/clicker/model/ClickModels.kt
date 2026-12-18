@@ -324,8 +324,7 @@ data class GlobalSettings(
     var markerSizeDp: Int = 44,
     var countdownBeforeRun: Boolean = false,
     var useShizukuElevation: Boolean = false,
-    var maxRunSeconds: Int = 0, // 0 = 不限时长
-    var overrideAllTasks: Boolean = false // true = 新旧方案一起生效，false = 仅作用于新建方案
+    var maxRunSeconds: Int = 0 // 0 = 不限时长
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("defaultClickIntervalMs", defaultClickIntervalMs)
@@ -344,7 +343,6 @@ data class GlobalSettings(
         put("countdownBeforeRun", countdownBeforeRun)
         put("useShizukuElevation", useShizukuElevation)
         put("maxRunSeconds", maxRunSeconds)
-        put("overrideAllTasks", overrideAllTasks)
     }
 
     companion object {
@@ -364,8 +362,7 @@ data class GlobalSettings(
             markerSizeDp = obj.optInt("markerSizeDp", 44).coerceIn(24, 64),
             countdownBeforeRun = obj.optBoolean("countdownBeforeRun", false),
             useShizukuElevation = obj.optBoolean("useShizukuElevation", false),
-            maxRunSeconds = obj.optLong("maxRunSeconds", 0L).coerceIn(0L, InputBounds.MAX_RUN_SECONDS.toLong()).toInt(),
-            overrideAllTasks = obj.optBoolean("overrideAllTasks", false)
+            maxRunSeconds = obj.optLong("maxRunSeconds", 0L).coerceIn(0L, InputBounds.MAX_RUN_SECONDS.toLong()).toInt()
         )
     }
 }

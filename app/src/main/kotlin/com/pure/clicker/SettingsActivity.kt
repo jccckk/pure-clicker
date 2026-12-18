@@ -51,19 +51,14 @@ class SettingsActivity : Activity() {
     private lateinit var swAutoCollapseLandscape: Switch
     private lateinit var swVolDownStop: Switch
     private lateinit var swCountdown: Switch
-    private lateinit var swOverrideAll: Switch
 
     private lateinit var swShizuku: Switch
     private lateinit var tvShizukuStatus: TextView
     private lateinit var btnShizukuAuth: Button
     private lateinit var btnShizukuGrantA11y: Button
     private lateinit var randDelayRow: LinearLayout
-    private lateinit var tvIntervalLabel: TextView
-    private lateinit var tvPressLabel: TextView
-    private lateinit var tvLoopLabel: TextView
-    private lateinit var tvParamScopeNote: TextView
+    private lateinit var tvApplyAllSub: TextView
     private val presetChips = mutableListOf<Pair<TextView, Long>>()
-    private var isLandscapeUi = false
 
     private var updatingShizukuSwitch = false
     private var pendingGrantA11y = false
@@ -83,8 +78,7 @@ class SettingsActivity : Activity() {
         val autoCollapse: Boolean = true,
         val autoCollapseLandscape: Boolean = true,
         val volDownStop: Boolean = true,
-        val countdown: Boolean = false,
-        val overrideAll: Boolean = false
+        val countdown: Boolean = false
     ) {
         fun toJson(): String = JSONObject().apply {
             put("interval", interval)
@@ -102,7 +96,6 @@ class SettingsActivity : Activity() {
             put("autoCollapseLandscape", autoCollapseLandscape)
             put("volDownStop", volDownStop)
             put("countdown", countdown)
-            put("overrideAll", overrideAll)
         }.toString()
 
         companion object {
@@ -123,8 +116,7 @@ class SettingsActivity : Activity() {
                     autoCollapse = o.optBoolean("autoCollapse", true),
                     autoCollapseLandscape = o.optBoolean("autoCollapseLandscape", true),
                     volDownStop = o.optBoolean("volDownStop", true),
-                    countdown = o.optBoolean("countdown", false),
-                    overrideAll = o.optBoolean("overrideAll", false)
+                    countdown = o.optBoolean("countdown", false)
                 )
             }.getOrNull()
         }
@@ -205,7 +197,6 @@ class SettingsActivity : Activity() {
         lastSyncedMarkerSizeDp = settings.markerSizeDp
         val (sw, sh) = TaskStore.screenSize(this)
         val isLandscape = sw > sh
-        isLandscapeUi = isLandscape
 
         window.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
@@ -267,7 +258,6 @@ class SettingsActivity : Activity() {
                 markerSizeDirty = defaults.markerSizeDp != lastSyncedMarkerSizeDp
                 updatePresetHighlights()
                 updateRandomDelayRowState()
-                updateOverrideAllUi()
                 ClickerAccessibilityService.instance?.previewOverlayMarkerSize(defaults.markerSizeDp)
                 Toast.makeText(this@SettingsActivity, "已恢复默认参数（保留 Shizuku 设置，点击底部保存生效）", Toast.LENGTH_SHORT).show()
             }
@@ -391,12 +381,7 @@ class SettingsActivity : Activity() {
                     etInterval.setText(ms.toString())
                     etInterval.error = null
                     updatePresetHighlights()
-                    val msg = if (::swOverrideAll.isInitialized && swOverrideAll.isChecked) {
-                        "点击间隔已设为 ${ms}ms（保存后覆盖所有方案）"
-                    } else {
-                        "默认间隔已设为 ${ms}ms（仅作用于新步骤）"
-                    }
-                    Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@SettingsActivity, "默认间隔已设为 ${ms}ms（仅作用于新步骤）", Toast.LENGTH_SHORT).show()
                 }
             }
             presetChips.add(chip to ms)
@@ -408,24 +393,17 @@ class SettingsActivity : Activity() {
         // Section 3: Timing & Anti-detection Grouped Inset Card
         content.addView(sectionHeader("动作默认参数与防检测"))
         val numCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 0, padV = 2, elevationDp = 4f)
-        val (overrideAllRow, overrideAllSwitch) = makeSwitchRow(
-            if (isLandscape) "覆盖所有方案（新旧一起）" else "覆盖所有方案（新旧方案一起生效）"
-        )
-        swOverrideAll = overrideAllSwitch
-        swOverrideAll.setOnCheckedChangeListener { _, _ -> updateOverrideAllUi() }
-        numCard.addView(overrideAllRow)
-        numCard.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
         val numRows = mutableListOf<LinearLayout>()
         UiKit.makeIosFormRow(this, if (isLandscape) "新步间隔 (ms)" else "全局默认间隔 (新步, ms)", "", compact = isLandscape).let {
-            numRows.add(it.first); tvIntervalLabel = it.first.getChildAt(0) as TextView; etInterval = it.second
+            numRows.add(it.first); etInterval = it.second
         }
         UiKit.makeIosFormRow(this, if (isLandscape) "新步按下 (ms)" else "全局默认按下 (新步, ms)", "", compact = isLandscape).let {
-            numRows.add(it.first); tvPressLabel = it.first.getChildAt(0) as TextView; etPress = it.second
+            numRows.add(it.first); etPress = it.second
         }
         UiKit.makeIosFormRow(this, if (isLandscape) "默认长按 (ms)" else "默认长按时长 (ms)", "", compact = isLandscape).let { numRows.add(it.first); etLongPress = it.second }
         UiKit.makeIosFormRow(this, if (isLandscape) "默认滑动 (ms)" else "默认滑动时长 (ms)", "", compact = isLandscape).let { numRows.add(it.first); etSwipe = it.second }
         UiKit.makeIosFormRow(this, if (isLandscape) "默认循环 (0=无限)" else "新建方案默认循环 (0=无限)", "", compact = isLandscape).let {
-            numRows.add(it.first); tvLoopLabel = it.first.getChildAt(0) as TextView; etLoop = it.second
+            numRows.add(it.first); etLoop = it.second
         }
         UiKit.makeIosFormRow(this, if (isLandscape) "最长运行 (秒,0=不限)" else "单次最长运行 (秒, 0=不限)", "", compact = isLandscape).let { numRows.add(it.first); etMaxRunSec = it.second }
         UiKit.makeIosFormRow(this, if (isLandscape) "坐标偏移 (±px)" else "随机坐标偏移 (±px)", "", compact = isLandscape).let { numRows.add(it.first); etOffset = it.second }
@@ -469,13 +447,61 @@ class SettingsActivity : Activity() {
                 numCard.addView(r)
             }
         }
+        numCard.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
+        val applyAllRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(
+                UiKit.dp(this@SettingsActivity, 16),
+                UiKit.dp(this@SettingsActivity, if (isLandscape) 10 else 12),
+                UiKit.dp(this@SettingsActivity, 14),
+                UiKit.dp(this@SettingsActivity, if (isLandscape) 10 else 12)
+            )
+        }
+        val applyAllTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = UiKit.dp(this@SettingsActivity, 10)
+            }
+        }
+        applyAllTextCol.addView(TextView(this).apply {
+            text = "批量同步已有方案"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_TEXT_PRIMARY)
+        })
+        tvApplyAllSub = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(UiKit.IOS_TEXT_SECONDARY)
+            setPadding(0, UiKit.dp(this@SettingsActivity, 2), 0, 0)
+        }
+        applyAllTextCol.addView(tvApplyAllSub)
+        val btnApplyAll = TextView(this).apply {
+            text = "应用到全部方案"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_BLUE)
+            gravity = Gravity.CENTER
+            background = UiKit.roundedBg(UiKit.IOS_BLUE_LIGHT, UiKit.dpF(this@SettingsActivity, 13f))
+            setPadding(
+                UiKit.dp(this@SettingsActivity, 12),
+                UiKit.dp(this@SettingsActivity, 8),
+                UiKit.dp(this@SettingsActivity, 12),
+                UiKit.dp(this@SettingsActivity, 8)
+            )
+            UiKit.attachPressBounce(this, pressedScale = 0.93f)
+            setOnClickListener { onApplyToAllSchemesClicked() }
+        }
+        applyAllRow.addView(applyAllTextCol)
+        applyAllRow.addView(btnApplyAll)
+        numCard.addView(applyAllRow)
         content.addView(numCard)
-        tvParamScopeNote = TextView(this).apply {
+        content.addView(TextView(this).apply {
+            text = "以上参数默认仅作用于新建方案与新步骤；需要批量覆盖旧方案时可点上方「应用到全部方案」，单方案微调可在浮窗「快捷设置」或「编辑方案」中完成。"
             textSize = 11.5f
             setTextColor(UiKit.IOS_TEXT_SECONDARY)
             setPadding(UiKit.dp(this@SettingsActivity, 6), UiKit.dp(this@SettingsActivity, 6), UiKit.dp(this@SettingsActivity, 6), 0)
-        }
-        content.addView(tvParamScopeNote)
+        })
 
         // Section 4: Behavior & Display Switches
         content.addView(sectionHeader("运行与显示开关"))
@@ -608,7 +634,6 @@ class SettingsActivity : Activity() {
             if (savedInstanceState.containsKey("swAutoCollapseLandscape")) swAutoCollapseLandscape.isChecked = savedInstanceState.getBoolean("swAutoCollapseLandscape", settings.autoCollapseOnLandscape)
             if (savedInstanceState.containsKey("swVolDownStop")) swVolDownStop.isChecked = savedInstanceState.getBoolean("swVolDownStop", settings.volumeDownLongPressStop)
             if (savedInstanceState.containsKey("swCountdown")) swCountdown.isChecked = savedInstanceState.getBoolean("swCountdown", settings.countdownBeforeRun)
-            if (savedInstanceState.containsKey("swOverrideAll")) swOverrideAll.isChecked = savedInstanceState.getBoolean("swOverrideAll", settings.overrideAllTasks)
             markerSizeDirty = savedInstanceState.getBoolean("markerSizeDirty", false)
             if (savedInstanceState.containsKey("markerSizeDp")) {
                 val restoredDp = savedInstanceState.getInt("markerSizeDp", settings.markerSizeDp)
@@ -623,7 +648,7 @@ class SettingsActivity : Activity() {
         }
         updatePresetHighlights()
         updateRandomDelayRowState()
-        updateOverrideAllUi()
+        refreshApplyAllRowSubtitle()
         refreshShizukuUi()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val cb = OnBackInvokedCallback { handleBackRequest() }
@@ -653,8 +678,7 @@ class SettingsActivity : Activity() {
         autoCollapse = swAutoCollapse.isChecked,
         autoCollapseLandscape = swAutoCollapseLandscape.isChecked,
         volDownStop = swVolDownStop.isChecked,
-        countdown = swCountdown.isChecked,
-        overrideAll = swOverrideAll.isChecked
+        countdown = swCountdown.isChecked
     )
 
     private fun hasUnsavedChanges(): Boolean =
@@ -693,25 +717,17 @@ class SettingsActivity : Activity() {
         randDelayRow.alpha = if (enabled) 1f else 0.42f
     }
 
-    private fun updateOverrideAllUi() {
-        if (!::swOverrideAll.isInitialized || !::tvParamScopeNote.isInitialized) return
-        val overrideAll = swOverrideAll.isChecked
-        if (overrideAll) {
-            tvIntervalLabel.text = if (isLandscapeUi) "间隔 (全方案, ms)" else "点击间隔 (新旧方案, ms)"
-            tvPressLabel.text = if (isLandscapeUi) "按下 (全方案, ms)" else "按下时长 (新旧方案, ms)"
-            tvLoopLabel.text = if (isLandscapeUi) "循环 (全方案,0=无限)" else "方案循环轮数 (0=无限)"
-            tvParamScopeNote.text = "已开启覆盖模式：点击「保存设置」后，间隔、按下/长按/滑动时长与循环轮数将同步覆盖所有旧方案，并作用于新建方案。"
-            tvParamScopeNote.setTextColor(UiKit.IOS_BLUE)
+    private fun refreshApplyAllRowSubtitle() {
+        if (!::tvApplyAllSub.isInitialized) return
+        val count = TaskStore.loadTasks(this).size
+        tvApplyAllSub.text = if (count > 0) {
+            "一次性将间隔、时长与循环轮数覆盖到全部 $count 个已有方案"
         } else {
-            tvIntervalLabel.text = if (isLandscapeUi) "新步间隔 (ms)" else "全局默认间隔 (新步, ms)"
-            tvPressLabel.text = if (isLandscapeUi) "新步按下 (ms)" else "全局默认按下 (新步, ms)"
-            tvLoopLabel.text = if (isLandscapeUi) "默认循环 (0=无限)" else "新建方案默认循环 (0=无限)"
-            tvParamScopeNote.text = "当前仅作用于新建方案与新步骤；已有方案步骤可在「编辑方案」或浮窗「快捷设置」中单独调整。"
-            tvParamScopeNote.setTextColor(UiKit.IOS_TEXT_SECONDARY)
+            "当前暂无已保存方案，保存设置后将自动作为新建方案默认值"
         }
     }
 
-    private fun saveSettingsAndFinish() {
+    private fun buildValidatedSettings(): GlobalSettings? {
         listOf(etInterval, etPress, etLongPress, etSwipe, etLoop, etMaxRunSec, etOffset, etRandDelay).forEach {
             it.error = null
         }
@@ -740,13 +756,13 @@ class SettingsActivity : Activity() {
             targetField.error = err.inlineHint
             targetField.requestFocus()
             Toast.makeText(this, err.toastMessage, Toast.LENGTH_LONG).show()
-            return
+            return null
         }
         val nums = validation.values!!
         // Preserve Shizuku preference managed by its dedicated card so saving unrelated settings
         // never wipes Shizuku when the daemon is temporarily offline (e.g., after reboot).
         val shizukuOn = TaskStore.loadSettings(this).useShizukuElevation
-        val updated = GlobalSettings(
+        return GlobalSettings(
             defaultClickIntervalMs = nums.intervalMs,
             defaultPressDurationMs = nums.pressMs,
             defaultLongPressMs = nums.longPressMs,
@@ -762,32 +778,63 @@ class SettingsActivity : Activity() {
             markerSizeDp = markerSizeControl.currentSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP),
             countdownBeforeRun = swCountdown.isChecked,
             useShizukuElevation = shizukuOn,
-            maxRunSeconds = nums.maxRunSeconds,
-            overrideAllTasks = swOverrideAll.isChecked
+            maxRunSeconds = nums.maxRunSeconds
         )
+    }
+
+    private fun persistSettings(updated: GlobalSettings) {
         TaskStore.saveSettings(this, updated)
-        val overriddenCount = if (updated.overrideAllTasks) {
-            val updatedTasks = TaskStore.applySettingsToAllTasks(this, updated)
-            ClickerAccessibilityService.instance?.refreshOverlayAfterBulkUpdate(updatedTasks, updated)
-            updatedTasks.size
-        } else {
-            0
-        }
         lastSyncedMarkerSizeDp = updated.markerSizeDp
         markerSizeDirty = false
         initialSnapshot = buildCurrentSnapshot()
         ClickerAccessibilityService.instance?.onSettingsUpdated(updated)
-        if (shizukuOn && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission() && !ShizukuManager.isReady()) {
+        if (updated.useShizukuElevation && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission() && !ShizukuManager.isReady()) {
             ShizukuManager.bindUserService(this)
-        } else if (!shizukuOn) {
+        } else if (!updated.useShizukuElevation) {
             ShizukuManager.unbindUserService(this)
         }
-        val saveMsg = when {
-            updated.overrideAllTasks && overriddenCount > 0 -> "设置已保存，已覆盖全部 $overriddenCount 个方案"
-            updated.overrideAllTasks -> "设置已保存（已开启覆盖所有方案）"
-            else -> "设置已保存（仅作用于新建方案）"
+    }
+
+    private fun onApplyToAllSchemesClicked() {
+        val updated = buildValidatedSettings() ?: return
+        val existingCount = TaskStore.loadTasks(this).size
+        val hasDraftOverlay = ClickerAccessibilityService.instance?.isOverlayUnsavedDraft == true
+        if (existingCount == 0 && !hasDraftOverlay) {
+            Toast.makeText(this, "暂无已有方案可覆盖，直接点击底部「保存设置」即可", Toast.LENGTH_SHORT).show()
+            return
         }
-        Toast.makeText(this, saveMsg, Toast.LENGTH_SHORT).show()
+        val loopDesc = if (updated.defaultLoopCount == 0) "无限循环" else "${updated.defaultLoopCount} 轮"
+        val targetDesc = if (existingCount > 0) "全部 $existingCount 个已有方案" else "当前浮窗草稿"
+        val msg = "将把当前参数一次性覆盖写入$targetDesc（保留各步骤坐标与顺序），并保存以上设置：\n\n" +
+            "• 点击间隔：${updated.defaultClickIntervalMs} ms\n" +
+            "• 按下 / 长按 / 滑动：${updated.defaultPressDurationMs} / ${updated.defaultLongPressMs} / ${updated.defaultSwipeDurationMs} ms\n" +
+            "• 方案循环：$loopDesc"
+        runCatching { activeDialog?.dismiss() }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("应用到全部方案")
+            .setMessage(msg)
+            .setPositiveButton("立即应用") { _, _ ->
+                persistSettings(updated)
+                val updatedTasks = TaskStore.applySettingsToAllTasks(this, updated)
+                ClickerAccessibilityService.instance?.refreshOverlayAfterBulkUpdate(updatedTasks, updated)
+                refreshApplyAllRowSubtitle()
+                val doneMsg = if (updatedTasks.isNotEmpty()) {
+                    "已保存设置，并一次性应用到全部 ${updatedTasks.size} 个方案"
+                } else {
+                    "已保存设置并同步到当前浮窗草稿"
+                }
+                Toast.makeText(this, doneMsg, Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        activeDialog = dlg
+        runCatching { dlg.show() }
+    }
+
+    private fun saveSettingsAndFinish() {
+        val updated = buildValidatedSettings() ?: return
+        persistSettings(updated)
+        Toast.makeText(this, "设置已保存（仅作用于新建方案）", Toast.LENGTH_SHORT).show()
         finish()
     }
 
@@ -807,7 +854,6 @@ class SettingsActivity : Activity() {
         if (::swAutoCollapseLandscape.isInitialized) outState.putBoolean("swAutoCollapseLandscape", swAutoCollapseLandscape.isChecked)
         if (::swVolDownStop.isInitialized) outState.putBoolean("swVolDownStop", swVolDownStop.isChecked)
         if (::swCountdown.isInitialized) outState.putBoolean("swCountdown", swCountdown.isChecked)
-        if (::swOverrideAll.isInitialized) outState.putBoolean("swOverrideAll", swOverrideAll.isChecked)
         if (::markerSizeControl.isInitialized) outState.putInt("markerSizeDp", markerSizeControl.currentSizeDp)
         outState.putBoolean("markerSizeDirty", markerSizeDirty)
         initialSnapshot?.let { outState.putString("initialSnapshotJson", it.toJson()) }
@@ -824,6 +870,7 @@ class SettingsActivity : Activity() {
                 updateInitialSnapshotMarkerSize(latestDp)
             }
         }
+        refreshApplyAllRowSubtitle()
         refreshShizukuUi()
     }
 
@@ -1017,7 +1064,6 @@ class SettingsActivity : Activity() {
         swAutoCollapseLandscape.isChecked = s.autoCollapseOnLandscape
         swVolDownStop.isChecked = s.volumeDownLongPressStop
         swCountdown.isChecked = s.countdownBeforeRun
-        swOverrideAll.isChecked = s.overrideAllTasks
         val canBeOn = s.useShizukuElevation && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission()
         setShizukuSwitchQuietly(canBeOn)
     }
