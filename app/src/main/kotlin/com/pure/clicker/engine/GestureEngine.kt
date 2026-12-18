@@ -42,10 +42,16 @@ class GestureEngine(
     val isRunning: Boolean
         get() = running
 
-    fun start(task: ClickTask, globalSettings: GlobalSettings) {
+    fun start(task: ClickTask, globalSettings: GlobalSettings): Boolean {
         if (task.actions.isEmpty()) {
             listener.onError("任务没有任何动作，请先添加动作点")
-            return
+            return false
+        }
+        val (sw, sh) = TaskStore.screenSize(service)
+        val boundsErr = validateTaskBounds(task, sw, sh)
+        if (boundsErr != null) {
+            listener.onError(boundsErr)
+            return false
         }
         stop()
         activeTask = task.deepCopy()
@@ -66,6 +72,7 @@ class GestureEngine(
 
         val startDelay = if (settings.countdownBeforeRun) 3000L else 80L
         handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = true) }, startDelay)
+        return true
     }
 
     fun stop() {
@@ -81,7 +88,19 @@ class GestureEngine(
 
     fun shutdown() {
         stop()
-        shizukuExecutor.shutdownNow()
+        if (!shizukuExecutor.isShutdown) {
+            shizukuExecutor.shutdownNow()
+        }
+    }
+
+    private fun runShizukuBg(block: () -> Unit): Boolean {
+        if (shizukuExecutor.isShutdown) return false
+        return try {
+            shizukuExecutor.execute(block)
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun executeCurrentStep(gen: Long, isFirstRepeatOfStep: Boolean) {
@@ -115,8 +134,7 @@ class GestureEngine(
 
         when (action.type) {
             ActionType.GLOBAL_BACK -> {
-                if (settings.useShizukuElevation && ShizukuManager.isReady()) {
-                    shizukuExecutor.execute {
+                if (settings.useShizukuElevation && ShizukuManager.isReady() && runShizukuBg {
                         val ok = ShizukuManager.injectKeyEvent(KeyEvent.KEYCODE_BACK)
                         handler.post {
                             if (!running || gen != generation) return@post
@@ -125,7 +143,8 @@ class GestureEngine(
                             listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
                             onGestureFinished(gen, action)
                         }
-                    }
+                    }) {
+                    // Dispatched on Shizuku thread
                 } else {
                     service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                     totalDispatched++
@@ -134,8 +153,7 @@ class GestureEngine(
                 }
             }
             ActionType.GLOBAL_HOME -> {
-                if (settings.useShizukuElevation && ShizukuManager.isReady()) {
-                    shizukuExecutor.execute {
+                if (settings.useShizukuElevation && ShizukuManager.isReady() && runShizukuBg {
                         val ok = ShizukuManager.injectKeyEvent(KeyEvent.KEYCODE_HOME)
                         handler.post {
                             if (!running || gen != generation) return@post
@@ -144,7 +162,8 @@ class GestureEngine(
                             listener.onStateChanged(true, currentLoop, stepIndex, totalDispatched)
                             onGestureFinished(gen, action)
                         }
-                    }
+                    }) {
+                    // Dispatched on Shizuku thread
                 } else {
                     service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
                     totalDispatched++
@@ -228,8 +247,7 @@ class GestureEngine(
         }
 
         // Prefer Shizuku privileged IInputManager injection when enabled & ready; seamlessly fall back to A11y on failure
-        if (settings.useShizukuElevation && ShizukuManager.isReady()) {
-            shizukuExecutor.execute {
+        if (settings.useShizukuElevation && ShizukuManager.isReady() && runShizukuBg {
                 val ok = when {
                     swipeEnd != null && starts.isNotEmpty() -> {
                         val s = starts.first()
@@ -256,7 +274,7 @@ class GestureEngine(
                         dispatchViaAccessibility(gen, starts, swipeEnd, durationMs, onDone)
                     }
                 }
-            }
+            }) {
             return
         }
 
@@ -343,5 +361,45 @@ class GestureEngine(
 
     companion object {
         private const val TAG = "PureClickerEngine"
+
+        /**
+         * Validates that every coordinate-based step lies within the current screen dimensions [0..screenW, 0..screenH].
+         * Returns a clear Chinese error message identifying the offending step, or null if all steps are valid.
+         */
+        fun validateTaskBounds(task: ClickTask, screenW: Int, screenH: Int): String? {
+            val maxX = screenW.toFloat()
+            val maxY = screenH.toFloat()
+            fun inBounds(x: Float, y: Float): Boolean =
+                x.isFinite() && y.isFinite() && x in 0f..maxX && y in 0f..maxY
+
+            task.actions.forEachIndexed { idx, action ->
+                val step = idx + 1
+                when (action.type) {
+                    ActionType.GLOBAL_BACK, ActionType.GLOBAL_HOME -> Unit
+                    ActionType.SINGLE_CLICK, ActionType.DOUBLE_CLICK, ActionType.LONG_PRESS, ActionType.AREA_CLICK -> {
+                        if (!inBounds(action.x, action.y)) {
+                            return "第 $step 步（${action.type.label}）坐标 (${action.x.toInt()}, ${action.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})，请调整后再启动"
+                        }
+                    }
+                    ActionType.SWIPE -> {
+                        if (!inBounds(action.x, action.y)) {
+                            return "第 $step 步（滑动起点）坐标 (${action.x.toInt()}, ${action.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})，请调整后再启动"
+                        }
+                        if (!inBounds(action.endX, action.endY)) {
+                            return "第 $step 步（滑动终点）坐标 (${action.endX.toInt()}, ${action.endY.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})，请调整后再启动"
+                        }
+                    }
+                    ActionType.MULTI_TOUCH -> {
+                        val pts = if (action.multiPoints.isEmpty()) listOf(Point2D(action.x, action.y)) else action.multiPoints
+                        pts.forEachIndexed { pIdx, pt ->
+                            if (!inBounds(pt.x, pt.y)) {
+                                return "第 $step 步（多点第 ${pIdx + 1} 指）坐标 (${pt.x.toInt()}, ${pt.y.toInt()}) 超出当前屏幕范围 (${screenW}×${screenH})，请调整后再启动"
+                            }
+                        }
+                    }
+                }
+            }
+            return null
+        }
     }
 }

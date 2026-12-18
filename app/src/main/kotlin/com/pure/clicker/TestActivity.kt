@@ -59,11 +59,10 @@ class TestActivity : Activity() {
                 Toast.makeText(this, "请先在首页开启无障碍服务", Toast.LENGTH_SHORT).show()
                 return@makePillButton
             }
-            val tasks = TaskStore.loadTasks(this)
-            val first = tasks.firstOrNull()
-            if (first != null) {
-                svc.showTaskOverlay(first)
-                Toast.makeText(this, "已加载「${first.name}」，点击悬浮窗 ▶ 开始测试", Toast.LENGTH_SHORT).show()
+            val active = TaskStore.getActiveTask(this)
+            if (active != null) {
+                svc.showTaskOverlay(active)
+                Toast.makeText(this, "已加载当前方案「${active.name}」，点击悬浮窗 ▶ 开始测试", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "暂无任务，请先返回首页创建任务", Toast.LENGTH_SHORT).show()
             }

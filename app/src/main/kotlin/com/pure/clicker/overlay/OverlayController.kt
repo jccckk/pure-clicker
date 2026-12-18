@@ -60,6 +60,9 @@ class OverlayController(
     val isShowing: Boolean
         get() = controlBarView != null
 
+    val currentOverlayTask: ClickTask?
+        get() = currentTask
+
     fun isShowingTask(taskId: String): Boolean =
         controlBarView != null && currentTask?.id == taskId
 
@@ -124,9 +127,26 @@ class OverlayController(
     private var savedTaskBeforeRecord: ClickTask? = null
     @Volatile
     private var shizukuRecordingActive = false
+    @Volatile
+    private var isShutDown = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val recorderExecutor = Executors.newSingleThreadExecutor()
     private var recorderPollRunnable: Runnable? = null
+
+    private fun runRecorderBg(block: () -> Unit) {
+        if (!isShutDown && !recorderExecutor.isShutdown) {
+            try {
+                recorderExecutor.execute(block)
+                return
+            } catch (_: Throwable) {
+                // Fall through if executor just shut down concurrently
+            }
+        }
+        Thread({ runCatching(block) }, "pure-clicker-rec-cleanup").apply {
+            isDaemon = true
+            start()
+        }
+    }
 
     private var lastObservedLandscape: Boolean? = null
     private var displayListenerRegistered = false
@@ -328,8 +348,13 @@ class OverlayController(
     }
 
     fun shutdown() {
+        if (isShutDown) return
+        isShutDown = true
+        mainHandler.removeCallbacksAndMessages(null)
         dismissAll()
-        recorderExecutor.shutdownNow()
+        if (!recorderExecutor.isShutdown) {
+            recorderExecutor.shutdown()
+        }
     }
 
     private fun ensureTouchIndicator() {
@@ -1428,10 +1453,11 @@ class OverlayController(
         hideSidebarAndMarkersTemporarily()
 
         val tryShizukuPassThrough = ShizukuManager.isReady()
-        if (tryShizukuPassThrough) {
-            recorderExecutor.execute {
+        if (tryShizukuPassThrough && !isShutDown && !recorderExecutor.isShutdown) {
+            runRecorderBg {
                 val started = ShizukuManager.startTouchRecording()
                 mainHandler.post {
+                    if (isShutDown) return@post
                     if (started) {
                         attachRecorderUi(shizukuPassThrough = true, onComplete = onComplete)
                     } else {
@@ -1637,12 +1663,12 @@ class OverlayController(
             shizukuRecordingActive = true
             val poll = object : Runnable {
                 override fun run() {
-                    if (!shizukuRecordingActive) return
-                    recorderExecutor.execute {
+                    if (!shizukuRecordingActive || isShutDown) return
+                    runRecorderBg {
                         val batch = ShizukuManager.drainRecordedGestures()
-                        if (batch.isNotEmpty() && shizukuRecordingActive) {
+                        if (batch.isNotEmpty() && shizukuRecordingActive && !isShutDown) {
                             mainHandler.post {
-                                if (!shizukuRecordingActive) return@post
+                                if (!shizukuRecordingActive || isShutDown) return@post
                                 val (curW, curH) = TaskStore.screenSize(service)
                                 val rot = currentDisplayRotation()
                                 for (line in batch.lineSequence()) {
@@ -1662,7 +1688,7 @@ class OverlayController(
                             }
                         }
                     }
-                    if (shizukuRecordingActive) {
+                    if (shizukuRecordingActive && !isShutDown) {
                         mainHandler.postDelayed(this, 120L)
                     }
                 }
@@ -1704,20 +1730,27 @@ class OverlayController(
     }
 
     private fun dismissRecorder() {
+        val wasRecording = shizukuRecordingActive
         shizukuRecordingActive = false
         recorderPollRunnable?.let { mainHandler.removeCallbacks(it) }
         recorderPollRunnable = null
-        recorderExecutor.execute { ShizukuManager.stopTouchRecording() }
+        if (wasRecording) {
+            runRecorderBg { ShizukuManager.stopTouchRecording() }
+        }
 
-        val rWm = recorderWm ?: wm()
-        recorderBar?.let { v ->
-            runCatching { if (v.isAttachedToWindow) rWm.removeViewImmediate(v) }
+        val barView = recorderBar
+        val canvasView = recorderCanvas
+        if (barView != null || canvasView != null) {
+            val rWm = recorderWm ?: wm()
+            barView?.let { v ->
+                runCatching { if (v.isAttachedToWindow) rWm.removeViewImmediate(v) }
+            }
+            canvasView?.let { v ->
+                runCatching { if (v.isAttachedToWindow) rWm.removeViewImmediate(v) }
+            }
         }
         recorderBar = null
         recorderBarParams = null
-        recorderCanvas?.let { v ->
-            runCatching { if (v.isAttachedToWindow) rWm.removeViewImmediate(v) }
-        }
         recorderCanvas = null
         recorderWm = null
         touchIndicatorView?.visibility = View.GONE

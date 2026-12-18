@@ -1,8 +1,10 @@
 package com.pure.clicker.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
@@ -18,9 +20,11 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     private lateinit var engine: GestureEngine
     private lateinit var overlayController: OverlayController
+    private var tornDown = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        tornDown = false
         instance = this
         overlayController = OverlayController(
             service = this,
@@ -91,6 +95,8 @@ class ClickerAccessibilityService : AccessibilityService() {
     }
 
     private fun teardown() {
+        if (tornDown) return
+        tornDown = true
         if (::engine.isInitialized) engine.shutdown()
         if (::overlayController.isInitialized) overlayController.shutdown()
         if (instance === this) instance = null
@@ -103,15 +109,26 @@ class ClickerAccessibilityService : AccessibilityService() {
     val isOverlayShowing: Boolean
         get() = ::overlayController.isInitialized && overlayController.isShowing
 
+    val currentOverlayTask: ClickTask?
+        get() = if (::overlayController.isInitialized) overlayController.currentOverlayTask else null
+
     fun showTaskOverlay(task: ClickTask): Boolean {
         if (::engine.isInitialized && engine.isRunning) engine.stop()
+        TaskStore.setActiveTaskId(this, task.id)
         val ok = overlayController.showTask(task.deepCopy())
         notifyStateListeners()
         return ok
     }
 
     fun startTask(task: ClickTask) {
+        val (sw, sh) = TaskStore.screenSize(this)
+        val boundsErr = GestureEngine.validateTaskBounds(task, sw, sh)
+        if (boundsErr != null) {
+            Toast.makeText(this, boundsErr, Toast.LENGTH_LONG).show()
+            return
+        }
         TaskStore.upsertTask(this, task)
+        TaskStore.setActiveTaskId(this, task.id)
         val settings = TaskStore.loadSettings(this)
         if (!overlayController.isShowingTask(task.id)) {
             if (!overlayController.showTask(task.deepCopy())) {
@@ -120,7 +137,9 @@ class ClickerAccessibilityService : AccessibilityService() {
             }
         }
         overlayController.setMarkersRunningMode(true, settings.autoCollapseOnRun)
-        engine.start(task, settings)
+        if (!engine.start(task, settings)) {
+            overlayController.setMarkersRunningMode(false, false)
+        }
     }
 
     fun stopTask() {
@@ -168,6 +187,25 @@ class ClickerAccessibilityService : AccessibilityService() {
 
         private fun notifyStateListeners() {
             stateListeners.toList().forEach { it.invoke() }
+        }
+
+        /**
+         * Returns true when Android system secure settings list ClickerAccessibilityService as enabled,
+         * even if the service process is currently unbound / crashed (instance == null).
+         */
+        fun isEnabledInSystemSettings(context: Context): Boolean = try {
+            val enabled = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty()
+            val fullComp = "${context.packageName}/${ClickerAccessibilityService::class.java.name}"
+            val shortComp = "${context.packageName}/.service.ClickerAccessibilityService"
+            enabled.split(":").any { token ->
+                val t = token.trim()
+                t.equals(fullComp, ignoreCase = true) || t.equals(shortComp, ignoreCase = true)
+            }
+        } catch (_: Throwable) {
+            false
         }
     }
 }

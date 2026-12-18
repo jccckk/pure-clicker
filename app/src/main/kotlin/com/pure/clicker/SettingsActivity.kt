@@ -19,6 +19,7 @@ import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.shizuku.ShizukuManager
 import com.pure.clicker.shizuku.ShizukuState
 import com.pure.clicker.ui.UiKit
+import com.pure.clicker.util.BuildInfo
 import rikka.shizuku.Shizuku
 import java.util.concurrent.Executors
 
@@ -313,10 +314,43 @@ class SettingsActivity : Activity() {
             toggleRows.forEach { toggleCard.addView(it) }
         }
 
+        // 4. About & Copyable Build Info Card
+        val aboutCard = UiKit.makeCard(this, padDp = if (isLandscape) 10 else 12).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiKit.dp(this@SettingsActivity, if (isLandscape) 8 else 10) }
+        }
+        aboutCard.addView(sectionTitle("关于与构建信息"))
+        val buildIdTv = TextView(this).apply {
+            text = BuildInfo.buildIdSummary(this@SettingsActivity)
+            textSize = 11.5f
+            setTextColor(UiKit.TEXT_SECONDARY)
+            setPadding(0, UiKit.dp(this@SettingsActivity, 2), 0, UiKit.dp(this@SettingsActivity, 8))
+        }
+        aboutCard.addView(buildIdTv)
+        val aboutBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val copyBuildBtn = UiKit.makePillButton(this, "复制构建编号", UiKit.BG_SURFACE, textSizeSp = 12f, padH = 10, padV = 7) {
+            BuildInfo.copyBuildInfo(this)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val detailAboutBtn = UiKit.makePillButton(this, "完整指纹与详情", UiKit.BG_SURFACE, textSizeSp = 12f, padH = 10, padV = 7) {
+            BuildInfo.showAboutDialog(this)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = UiKit.dp(this@SettingsActivity, 8)
+            }
+        }
+        aboutBtnRow.addView(copyBuildBtn)
+        aboutBtnRow.addView(detailAboutBtn)
+        aboutCard.addView(aboutBtnRow)
+
         content.addView(shizukuCard)
         content.addView(presetCard)
         content.addView(numCard)
         content.addView(toggleCard)
+        content.addView(aboutCard)
 
         val saveBtn = UiKit.makePillButton(this, "保存设置", UiKit.ACCENT_BLUE, textSizeSp = if (isLandscape) 14f else 15f, padV = if (isLandscape) 9 else 12) {
             val shizukuOn = swShizuku.isChecked && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission()

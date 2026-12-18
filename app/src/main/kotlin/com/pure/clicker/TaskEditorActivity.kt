@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.WindowManager
@@ -12,7 +13,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import com.pure.clicker.data.TaskStore
+import com.pure.clicker.engine.GestureEngine
 import com.pure.clicker.model.ActionType
 import com.pure.clicker.model.ClickAction
 import com.pure.clicker.model.ClickTask
@@ -26,16 +30,18 @@ class TaskEditorActivity : Activity() {
     private lateinit var etName: EditText
     private lateinit var etLoop: EditText
     private lateinit var stepsContainer: LinearLayout
+    private var initialSnapshot: String = ""
+    private var isNewTask: Boolean = false
+    private var backCallback: Any? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val taskId = intent.getStringExtra(EXTRA_TASK_ID)
         val settings = TaskStore.loadSettings(this)
-        task = if (taskId != null) {
-            TaskStore.getTask(this, taskId)?.deepCopy() ?: ClickTask(loopCount = settings.defaultLoopCount)
-        } else {
-            ClickTask(name = "自定义任务", loopCount = settings.defaultLoopCount)
-        }
+        val existing = if (taskId != null) TaskStore.getTask(this, taskId)?.deepCopy() else null
+        isNewTask = existing == null
+        task = existing ?: ClickTask(name = "自定义任务", loopCount = settings.defaultLoopCount)
+        initialSnapshot = buildContentSnapshot(task.name, task.loopCount, task.actions)
 
         window.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
@@ -55,7 +61,7 @@ class TaskEditorActivity : Activity() {
             setPadding(0, 0, 0, UiKit.dp(this@TaskEditorActivity, 10))
         }
         val backBtn = UiKit.makePillButton(this, "← 返回", UiKit.BG_SURFACE, textSizeSp = 12f, padH = 10, padV = 6) {
-            finish()
+            handleBackRequest()
         }
         val titleTv = TextView(this).apply {
             text = "编辑任务流程"
@@ -95,13 +101,19 @@ class TaskEditorActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val launchOverlayBtn = UiKit.makePillButton(this, "🚀 保存并启动浮窗", UiKit.ACCENT_CYAN, textSizeSp = 13f) {
+            val (sw, sh) = TaskStore.screenSize(this)
+            val boundsErr = GestureEngine.validateTaskBounds(task, sw, sh)
+            if (boundsErr != null) {
+                Toast.makeText(this, boundsErr, Toast.LENGTH_LONG).show()
+                return@makePillButton
+            }
             persistTask()
             val svc = ClickerAccessibilityService.instance
             if (svc == null) {
-                Toast.makeText(this, "已保存，但尚未开启无障碍服务", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已保存并设为当前方案，但尚未开启无障碍服务", Toast.LENGTH_SHORT).show()
             } else {
                 svc.showTaskOverlay(task)
-                Toast.makeText(this, "悬浮窗已呼出，可拖拽靶点微调坐标", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已切换为「${task.name}」并呼出悬浮窗", Toast.LENGTH_SHORT).show()
                 finish()
             }
         }.apply {
@@ -125,13 +137,74 @@ class TaskEditorActivity : Activity() {
         setContentView(root)
         root.requestFocus()
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = OnBackInvokedCallback { handleBackRequest() }
+            backCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb
+            )
+        }
+
         renderSteps()
+    }
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (backCallback as? OnBackInvokedCallback)?.let {
+                runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            }
+        }
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        handleBackRequest()
+    }
+
+    private fun buildContentSnapshot(name: String, loop: Int, actions: List<ClickAction>): String {
+        val sb = StringBuilder()
+        sb.append(name).append('|').append(loop).append('|')
+        for (a in actions) {
+            sb.append(a.toJson().toString()).append(';')
+        }
+        return sb.toString()
+    }
+
+    private fun hasUnsavedChanges(): Boolean {
+        val curName = etName.text.toString().trim().ifEmpty { "未命名任务" }
+        val curLoop = etLoop.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val currentSnapshot = buildContentSnapshot(curName, curLoop, task.actions)
+        if (currentSnapshot != initialSnapshot) return true
+        return isNewTask && task.actions.isNotEmpty()
+    }
+
+    private fun handleBackRequest() {
+        if (!hasUnsavedChanges()) {
+            finish()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("有未保存的改动")
+            .setMessage("当前任务草稿尚未保存，直接离开将丢失本次修改。")
+            .setPositiveButton("保存并退出") { _, _ ->
+                persistTask()
+                Toast.makeText(this, "任务已保存", Toast.LENGTH_SHORT).show()
+                finish()
+            }
+            .setNeutralButton("继续编辑", null)
+            .setNegativeButton("放弃改动") { _, _ -> finish() }
+            .show()
     }
 
     private fun persistTask() {
         task.name = etName.text.toString().trim().ifEmpty { "未命名任务" }
         task.loopCount = etLoop.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0
         TaskStore.upsertTask(this, task)
+        TaskStore.setActiveTaskId(this, task.id)
+        isNewTask = false
+        initialSnapshot = buildContentSnapshot(task.name, task.loopCount, task.actions)
     }
 
     private fun renderSteps() {
@@ -241,13 +314,22 @@ class TaskEditorActivity : Activity() {
     }
 
     private fun showStepEditDialog(idx: Int, action: ClickAction) {
+        val (sw, sh) = TaskStore.screenSize(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = UiKit.dp(this@TaskEditorActivity, 16)
             setPadding(p, UiKit.dp(this@TaskEditorActivity, 8), p, UiKit.dp(this@TaskEditorActivity, 8))
         }
-        val (rX, etX) = UiKit.makeNumberInputRow(this, "坐标 X (px)", action.x.toInt().toString())
-        val (rY, etY) = UiKit.makeNumberInputRow(this, "坐标 Y (px)", action.y.toInt().toString())
+        if (action.type.needsMarker) {
+            box.addView(TextView(this).apply {
+                text = "当前屏幕有效坐标范围：X 0~$sw px，Y 0~$sh px"
+                textSize = 11.5f
+                setTextColor(0xFF38BDF8.toInt())
+                setPadding(0, 0, 0, UiKit.dp(this@TaskEditorActivity, 6))
+            })
+        }
+        val (rX, etX) = UiKit.makeNumberInputRow(this, "坐标 X (0~$sw)", action.x.toInt().toString())
+        val (rY, etY) = UiKit.makeNumberInputRow(this, "坐标 Y (0~$sh)", action.y.toInt().toString())
         val (rRep, etRep) = UiKit.makeNumberInputRow(this, "重复次数", action.repeatCount.toString())
         val (rInt, etInt) = UiKit.makeNumberInputRow(this, "间隔时间 (ms)", action.intervalMs.toString())
         val (rPress, etPress) = UiKit.makeNumberInputRow(this, "按下/滑动时长 (ms)", action.pressDurationMs.toString())
@@ -260,14 +342,14 @@ class TaskEditorActivity : Activity() {
         var etEndX: EditText? = null
         var etEndY: EditText? = null
         if (action.type == ActionType.SWIPE) {
-            UiKit.makeNumberInputRow(this, "终点 X (px)", action.endX.toInt().toString()).let { box.addView(it.first); etEndX = it.second }
-            UiKit.makeNumberInputRow(this, "终点 Y (px)", action.endY.toInt().toString()).let { box.addView(it.first); etEndY = it.second }
+            UiKit.makeNumberInputRow(this, "终点 X (0~$sw)", action.endX.toInt().toString()).let { box.addView(it.first); etEndX = it.second }
+            UiKit.makeNumberInputRow(this, "终点 Y (0~$sh)", action.endY.toInt().toString()).let { box.addView(it.first); etEndY = it.second }
         }
         var etW: EditText? = null
         var etH: EditText? = null
         if (action.type == ActionType.AREA_CLICK) {
-            UiKit.makeNumberInputRow(this, "区域宽度 (px)", action.areaWidth.toInt().toString()).let { box.addView(it.first); etW = it.second }
-            UiKit.makeNumberInputRow(this, "区域高度 (px)", action.areaHeight.toInt().toString()).let { box.addView(it.first); etH = it.second }
+            UiKit.makeNumberInputRow(this, "区域宽度 (60~1000)", action.areaWidth.toInt().toString()).let { box.addView(it.first); etW = it.second }
+            UiKit.makeNumberInputRow(this, "区域高度 (60~1000)", action.areaHeight.toInt().toString()).let { box.addView(it.first); etH = it.second }
         }
         box.addView(rRep)
         box.addView(rInt)
@@ -275,24 +357,51 @@ class TaskEditorActivity : Activity() {
         box.addView(rDelay)
 
         val scroll = ScrollView(this).apply { addView(box) }
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("步骤 #${idx + 1} · ${action.type.label}")
             .setView(scroll)
-            .setPositiveButton("确定") { _, _ ->
-                etX.text.toString().toFloatOrNull()?.let { action.x = it }
-                etY.text.toString().toFloatOrNull()?.let { action.y = it }
-                etEndX?.text?.toString()?.toFloatOrNull()?.let { action.endX = it }
-                etEndY?.text?.toString()?.toFloatOrNull()?.let { action.endY = it }
-                etW?.text?.toString()?.toFloatOrNull()?.let { action.areaWidth = it.coerceIn(60f, 1000f) }
-                etH?.text?.toString()?.toFloatOrNull()?.let { action.areaHeight = it.coerceIn(60f, 1000f) }
-                action.repeatCount = etRep.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: action.repeatCount
-                action.intervalMs = etInt.text.toString().toLongOrNull()?.coerceAtLeast(10L) ?: action.intervalMs
-                action.pressDurationMs = etPress.text.toString().toLongOrNull()?.coerceIn(15L, 60000L) ?: action.pressDurationMs
-                action.delayBeforeMs = etDelay.text.toString().toLongOrNull()?.coerceAtLeast(0L) ?: action.delayBeforeMs
-                renderSteps()
-            }
+            .setPositiveButton("确定", null)
             .setNegativeButton("取消", null)
-            .show()
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (action.type.needsMarker && action.type != ActionType.MULTI_TOUCH) {
+                val nx = etX.text.toString().toFloatOrNull()
+                val ny = etY.text.toString().toFloatOrNull()
+                if (nx == null || nx < 0f || nx > sw.toFloat()) {
+                    Toast.makeText(this, "坐标 X 超出当前屏幕范围（有效 0~$sw）", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (ny == null || ny < 0f || ny > sh.toFloat()) {
+                    Toast.makeText(this, "坐标 Y 超出当前屏幕范围（有效 0~$sh）", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (action.type == ActionType.SWIPE) {
+                    val nex = etEndX?.text?.toString()?.toFloatOrNull()
+                    val ney = etEndY?.text?.toString()?.toFloatOrNull()
+                    if (nex == null || nex < 0f || nex > sw.toFloat()) {
+                        Toast.makeText(this, "终点 X 超出当前屏幕范围（有效 0~$sw）", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    if (ney == null || ney < 0f || ney > sh.toFloat()) {
+                        Toast.makeText(this, "终点 Y 超出当前屏幕范围（有效 0~$sh）", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    action.endX = nex
+                    action.endY = ney
+                }
+                action.x = nx
+                action.y = ny
+            }
+            etW?.text?.toString()?.toFloatOrNull()?.let { action.areaWidth = it.coerceIn(60f, 1000f) }
+            etH?.text?.toString()?.toFloatOrNull()?.let { action.areaHeight = it.coerceIn(60f, 1000f) }
+            action.repeatCount = etRep.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: action.repeatCount
+            action.intervalMs = etInt.text.toString().toLongOrNull()?.coerceAtLeast(10L) ?: action.intervalMs
+            action.pressDurationMs = etPress.text.toString().toLongOrNull()?.coerceIn(15L, 60000L) ?: action.pressDurationMs
+            action.delayBeforeMs = etDelay.text.toString().toLongOrNull()?.coerceAtLeast(0L) ?: action.delayBeforeMs
+            renderSteps()
+            dialog.dismiss()
+        }
     }
 
     companion object {

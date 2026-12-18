@@ -1,8 +1,36 @@
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
 }
+
+fun resolveGitSha(): String = try {
+  val proc = ProcessBuilder("git", "rev-parse", "--short=7", "HEAD")
+    .directory(rootProject.projectDir)
+    .redirectErrorStream(true)
+    .start()
+  val sha = proc.inputStream.bufferedReader().readText().trim()
+  proc.waitFor()
+  val dirtyProc = ProcessBuilder("git", "status", "--porcelain")
+    .directory(rootProject.projectDir)
+    .redirectErrorStream(true)
+    .start()
+  val dirty = dirtyProc.inputStream.bufferedReader().readText().trim().isNotEmpty()
+  dirtyProc.waitFor()
+  if (sha.matches(Regex("[0-9a-fA-F]{7,}"))) {
+    if (dirty) "$sha-dirty" else sha
+  } else {
+    "nogit"
+  }
+} catch (_: Exception) {
+  "nogit"
+}
+
+val buildGitSha = resolveGitSha()
+val buildTimestamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
 
 val ksPropsFile = rootProject.file("keystore.properties")
 val ksProps = Properties().apply {
@@ -19,8 +47,10 @@ android {
     applicationId = "com.pure.clicker"
     minSdk = 24
     targetSdk = 35
-    versionCode = 11
-    versionName = "1.0.10"
+    versionCode = 12
+    versionName = "1.0.11"
+    buildConfigField("String", "BUILD_GIT_SHA", "\"$buildGitSha\"")
+    buildConfigField("String", "BUILD_TIME", "\"$buildTimestamp\"")
   }
 
   signingConfigs {
@@ -60,7 +90,7 @@ android {
 
   buildFeatures {
     aidl = true
-    buildConfig = false
+    buildConfig = true
     resValues = false
     shaders = false
   }

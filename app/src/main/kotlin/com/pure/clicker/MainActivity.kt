@@ -40,6 +40,7 @@ import com.pure.clicker.service.AlarmReceiver
 import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.shizuku.ShizukuManager
 import com.pure.clicker.ui.UiKit
+import com.pure.clicker.util.BuildInfo
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -48,8 +49,16 @@ import java.util.Locale
 class MainActivity : Activity() {
 
     private lateinit var permBanner: LinearLayout
+    private lateinit var bannerTitleTv: TextView
+    private lateinit var bannerSubTv: TextView
+    private lateinit var bannerBtnTv: TextView
     private lateinit var activeTaskChip: TextView
     private lateinit var heroButton: StartHeroCircleView
+    private lateinit var undoBar: LinearLayout
+    private lateinit var undoLabelTv: TextView
+
+    private var lastDeletedTask: ClickTask? = null
+    private var undoHideRunnable: Runnable? = null
 
     private var autoPromptDialog: AlertDialog? = null
     private var hasAutoPromptedThisSession = false
@@ -58,6 +67,7 @@ class MainActivity : Activity() {
 
     private val serviceListener: () -> Unit = {
         runOnUiThread {
+            refreshActiveTaskChip()
             syncAccessibilityState(allowAutoDialog = false)
         }
     }
@@ -185,22 +195,22 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val bannerTitle = TextView(this).apply {
-            text = "部分权限未开启"
+        bannerTitleTv = TextView(this).apply {
+            text = "无障碍权限未开启"
             textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(UiKit.TEXT_PRIMARY)
         }
-        val bannerSub = TextView(this).apply {
-            text = "无障碍权限未开启或已被系统收回"
+        bannerSubTv = TextView(this).apply {
+            text = "请开启无障碍服务以允许手势派发"
             textSize = 11.5f
             setTextColor(UiKit.TEXT_SECONDARY)
             setPadding(0, UiKit.dp(this@MainActivity, 2), 0, 0)
         }
-        bannerTextCol.addView(bannerTitle)
-        bannerTextCol.addView(bannerSub)
+        bannerTextCol.addView(bannerTitleTv)
+        bannerTextCol.addView(bannerSubTv)
 
-        val bannerBtn = TextView(this).apply {
+        bannerBtnTv = TextView(this).apply {
             text = "立即开启"
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -218,7 +228,7 @@ class MainActivity : Activity() {
         }
         permBanner.addView(warnIcon)
         permBanner.addView(bannerTextCol)
-        permBanner.addView(bannerBtn)
+        permBanner.addView(bannerBtnTv)
 
         // 3. Center Hero Stage (Bright Glowing Blue Circular Button with Elastic Bounce + ▶↔|| Morph)
         val centerStage = LinearLayout(this).apply {
@@ -267,7 +277,43 @@ class MainActivity : Activity() {
         centerStage.addView(heroButton)
         centerStage.addView(activeTaskChip)
 
-        // 4. Minimal Footer Quick Links (Zero Ads)
+        // 4. Undo Delete Banner (hidden by default; shown 5s after task deletion)
+        undoBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = UiKit.roundedBg(UiKit.BG_CARD, UiKit.dpF(this@MainActivity, 12f), UiKit.dp(this@MainActivity, 1), UiKit.BORDER)
+            val ph = UiKit.dp(this@MainActivity, 14)
+            val pv = UiKit.dp(this@MainActivity, 9)
+            setPadding(ph, pv, ph, pv)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                val m = UiKit.dp(this@MainActivity, 16)
+                setMargins(m, 0, m, UiKit.dp(this@MainActivity, 4))
+            }
+        }
+        undoLabelTv = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val undoBtn = UiKit.makePillButton(this, "撤销删除", UiKit.ACCENT_BLUE, Color.WHITE, 12f, 12, 5) {
+            val restore = lastDeletedTask
+            if (restore != null) {
+                TaskStore.upsertTask(this, restore)
+                TaskStore.setActiveTaskId(this, restore.id)
+                lastDeletedTask = null
+                hideUndoBar()
+                refreshActiveTaskChip()
+                Toast.makeText(this, "已恢复方案「${restore.name}」", Toast.LENGTH_SHORT).show()
+            }
+        }
+        undoBar.addView(undoLabelTv)
+        undoBar.addView(undoBtn)
+
+        // 5. Minimal Footer Quick Links (Zero Ads)
         val apkSizeKb = runCatching { File(applicationInfo.sourceDir).length() / 1024.0 }.getOrDefault(0.0)
         val footer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -316,6 +362,7 @@ class MainActivity : Activity() {
         root.addView(divider)
         root.addView(permBanner)
         root.addView(centerStage)
+        root.addView(undoBar)
         root.addView(footer)
         setContentView(root)
     }
@@ -358,9 +405,27 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         pendingAutoPromptRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingAutoPromptRunnable = null
+        undoHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        undoHideRunnable = null
         autoPromptDialog?.dismiss()
         autoPromptDialog = null
         super.onDestroy()
+    }
+
+    private fun showUndoBar(deleted: ClickTask) {
+        lastDeletedTask = deleted
+        undoLabelTv.text = "已删除方案「${deleted.name}」"
+        undoBar.visibility = View.VISIBLE
+        undoHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable { hideUndoBar() }
+        undoHideRunnable = r
+        mainHandler.postDelayed(r, 6000L)
+    }
+
+    private fun hideUndoBar() {
+        undoHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        undoHideRunnable = null
+        undoBar.visibility = View.GONE
     }
 
     private fun openActivityAnimated(intent: Intent) {
@@ -395,15 +460,27 @@ class MainActivity : Activity() {
 
     private fun syncAccessibilityState(allowAutoDialog: Boolean) {
         val svc = ClickerAccessibilityService.instance
-        val a11yEnabled = svc != null
+        val a11yConnected = svc != null
+        val enabledInSettings = !a11yConnected && ClickerAccessibilityService.isEnabledInSystemSettings(this)
 
-        animateBannerVisibility(!a11yEnabled)
+        if (!a11yConnected) {
+            if (enabledInSettings) {
+                bannerTitleTv.text = "无障碍服务未连接"
+                bannerSubTv.text = "系统已授权但服务异常断开，请关闭后再重新开启「纯净连点器」"
+                bannerBtnTv.text = "重新开关"
+            } else {
+                bannerTitleTv.text = "无障碍权限未开启"
+                bannerSubTv.text = "请开启无障碍服务以允许连点与手势派发"
+                bannerBtnTv.text = "立即开启"
+            }
+        }
+        animateBannerVisibility(!a11yConnected)
 
         val active = svc != null && (svc.isOverlayShowing || svc.isTaskRunning)
         val running = svc?.isTaskRunning == true
         heroButton.setActiveState(active = active, running = running, animate = true)
 
-        if (a11yEnabled) {
+        if (a11yConnected) {
             pendingAutoPromptRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingAutoPromptRunnable = null
             autoPromptDialog?.dismiss()
@@ -411,17 +488,24 @@ class MainActivity : Activity() {
             hasAutoPromptedThisSession = false
         } else if (allowAutoDialog && !hasAutoPromptedThisSession) {
             hasAutoPromptedThisSession = true
-            showAccessibilityAutoPrompt()
+            showAccessibilityAutoPrompt(enabledInSettings)
         }
     }
 
-    private fun showAccessibilityAutoPrompt() {
+    private fun showAccessibilityAutoPrompt(enabledButUnbound: Boolean = ClickerAccessibilityService.isEnabledInSystemSettings(this)) {
         if (isFinishing || isDestroyed) return
         autoPromptDialog?.dismiss()
+        val title = if (enabledButUnbound) "无障碍服务已授权但未连接" else "需要开启无障碍权限"
+        val msg = if (enabledButUnbound) {
+            "系统设置中「纯净连点器」显示已开启，但服务进程当前未绑定（可能被系统回收或异常挂起）。请在无障碍设置中先关闭开关，再重新开启即可恢复。"
+        } else {
+            "检测到无障碍服务尚未开启。纯净连点器仅申请「手势派发」能力，不读取任何屏幕隐私信息；开启后提示将自动消失。"
+        }
+        val posBtn = if (enabledButUnbound) "去关闭再开启" else "立即开启"
         autoPromptDialog = AlertDialog.Builder(this)
-            .setTitle("需要开启无障碍权限")
-            .setMessage("检测到无障碍服务尚未开启。纯净连点器仅申请「手势派发」能力，不读取任何屏幕隐私信息；开启后提示将自动消失。")
-            .setPositiveButton("立即开启") { _, _ -> tryAutoEnableOrOpenA11ySettings() }
+            .setTitle(title)
+            .setMessage(msg)
+            .setPositiveButton(posBtn) { _, _ -> tryAutoEnableOrOpenA11ySettings() }
             .setNegativeButton("稍后", null)
             .show()
     }
@@ -445,10 +529,13 @@ class MainActivity : Activity() {
     }
 
     private fun refreshActiveTaskChip() {
-        val task = TaskStore.getActiveTask(this)
+        val svc = ClickerAccessibilityService.instance
+        val overlayTask = if (svc?.isOverlayShowing == true) svc.currentOverlayTask else null
+        val task = overlayTask ?: TaskStore.getActiveTask(this)
         activeTaskChip.text = if (task != null) {
             val loopText = if (task.loopCount == 0) "无限" else "${task.loopCount}轮"
-            "方案：${task.name}（${task.actions.size}步 · $loopText）▾"
+            val prefix = if (overlayTask != null) "浮窗方案：" else "方案："
+            "$prefix${task.name}（${task.actions.size}步 · $loopText）▾"
         } else {
             "暂无方案 · 点击新建 ▾"
         }
@@ -499,7 +586,8 @@ class MainActivity : Activity() {
             "点击测试演示",
             "全局参数设置",
             "导入任务 JSON",
-            "悬浮窗权限设置（可选）"
+            "悬浮窗权限设置（可选）",
+            "关于与构建信息"
         )
         AlertDialog.Builder(this)
             .setTitle("纯净连点器")
@@ -517,6 +605,7 @@ class MainActivity : Activity() {
                     4 -> openActivityAnimated(Intent(this, SettingsActivity::class.java))
                     5 -> showImportDialog()
                     6 -> startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                    7 -> BuildInfo.showAboutDialog(this)
                 }
             }
             .setNegativeButton("关闭", null)
@@ -614,11 +703,23 @@ class MainActivity : Activity() {
                     Toast.makeText(this, "任务 JSON 已复制到剪贴板", Toast.LENGTH_SHORT).show()
                 })
                 btnRow.addView(smBtn("删", 0xFF7F1D1D.toInt()) {
-                    AlarmReceiver.cancelTask(this, task.id)
-                    TaskStore.deleteTask(this, task.id)
-                    refreshActiveTaskChip()
-                    dialogRef?.dismiss()
-                    showTaskManagerDialog()
+                    AlertDialog.Builder(this)
+                        .setTitle("确认删除方案")
+                        .setMessage("确定要删除「${task.name}」（${task.actions.size} 个动作）吗？删除后也可通过主页底部撤销条恢复。")
+                        .setPositiveButton("确认删除") { _, _ ->
+                            val backup = task.deepCopy()
+                            AlarmReceiver.cancelTask(this, task.id)
+                            TaskStore.deleteTask(this, task.id)
+                            val svc = ClickerAccessibilityService.instance
+                            if (svc?.currentOverlayTask?.id == task.id) {
+                                svc.hideOverlay()
+                            }
+                            refreshActiveTaskChip()
+                            dialogRef?.dismiss()
+                            showUndoBar(backup)
+                        }
+                        .setNegativeButton("取消", null)
+                        .show()
                 })
 
                 card.addView(nameTv)
