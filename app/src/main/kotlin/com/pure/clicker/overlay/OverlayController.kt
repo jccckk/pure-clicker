@@ -197,6 +197,9 @@ class OverlayController(
     private var recorderBarParams: WindowManager.LayoutParams? = null
     private var recorderBarOrientationUpdater: ((Boolean) -> Unit)? = null
     private var recorderWm: WindowManager? = null
+    private var recorderStateAnimator: ValueAnimator? = null
+    private var recorderDotPulseAnimator: ValueAnimator? = null
+    private var recorderBarClosing: Boolean = false
     private var savedTaskBeforeRecord: ClickTask? = null
     private var savedBlankDraftBeforeRecord: Boolean = false
     @Volatile
@@ -2880,11 +2883,21 @@ class OverlayController(
         var pauseStartedElapsedMs = if (deferCapture) android.os.SystemClock.elapsedRealtime() else 0L
         val modeTag = if (shizukuPassThrough) "穿透录制" else "触控录制"
 
+        val barCornerPx = UiKit.dpF(ctx, 20f)
+        val barStrokePx = UiKit.dp(ctx, 2)
+        val pillCornerPx = UiKit.dpF(ctx, 99f)
+        var currentBorderColor = if (capturePaused) UiKit.ACCENT_AMBER else UiKit.ACCENT_RED
+        var currentPauseBtnColor = if (capturePaused) UiKit.ACCENT_BLUE else UiKit.ACCENT_AMBER
+        val barBgDrawable = UiKit.roundedBg(0xF20F172A.toInt(), barCornerPx, barStrokePx, currentBorderColor)
+        val statusDotDrawable = UiKit.circleBg(currentBorderColor)
+        val pauseBtnBgDrawable = UiKit.roundedBg(currentPauseBtnColor, pillCornerPx)
+
         val statusDot = View(ctx).apply {
             val sz = UiKit.dp(ctx, 11)
             layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
                 marginEnd = UiKit.dp(ctx, 9)
             }
+            background = statusDotDrawable
         }
         val statusTv = TextView(ctx).apply {
             textSize = 14.5f
@@ -2910,6 +2923,7 @@ class OverlayController(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             elevation = UiKit.dpF(ctx, 8f)
+            background = barBgDrawable
         }
 
         lateinit var pauseResumeBtn: TextView
@@ -2917,11 +2931,126 @@ class OverlayController(
         lateinit var saveBtn: TextView
         lateinit var cancelBtn: TextView
 
-        fun refreshRecorderBarVisuals(lastActionLabel: String? = null) {
+        fun updateLiveDotPulse(activeRecording: Boolean) {
+            if (!activeRecording || AppleMotion.isReducedMotion(service)) {
+                recorderDotPulseAnimator?.cancel()
+                recorderDotPulseAnimator = null
+                statusDot.alpha = 1f
+                statusDot.scaleX = 1f
+                statusDot.scaleY = 1f
+                return
+            }
+            if (recorderDotPulseAnimator?.isRunning == true) return
+            recorderDotPulseAnimator?.cancel()
+            recorderDotPulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 820L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                interpolator = AppleMotion.appleCurve()
+                addUpdateListener { va ->
+                    val f = va.animatedValue as Float
+                    statusDot.alpha = 1f - 0.62f * f
+                    val sc = 1f - 0.14f * f
+                    statusDot.scaleX = sc
+                    statusDot.scaleY = sc
+                }
+                start()
+            }
+        }
+
+        fun pulseStepFeedback() {
+            if (AppleMotion.isReducedMotion(service)) return
+            statusTv.animate().cancel()
+            statusTv.alpha = 0.72f
+            statusTv.animate()
+                .alpha(1f)
+                .setDuration(150L)
+                .setInterpolator(AppleMotion.appleCurve())
+                .start()
+            if (recorderDotPulseAnimator?.isRunning != true) {
+                statusDot.animate().cancel()
+                statusDot.scaleX = 1.24f
+                statusDot.scaleY = 1.24f
+                statusDot.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(AppleMotion.DURATION_MICRO_MS)
+                    .setInterpolator(AppleMotion.springInterpolator())
+                    .start()
+            }
+        }
+
+        fun animateCaptureCanvasVisibility(visible: Boolean, animate: Boolean) {
+            val cv = captureViewRef ?: return
+            cv.animate().withEndAction(null).cancel()
+            val dur = if (animate) AppleMotion.effectiveDuration(service, 160L) else 0L
+            if (visible) {
+                cv.visibility = View.VISIBLE
+                if (dur <= 0L) {
+                    cv.alpha = 1f
+                } else {
+                    cv.alpha = 0f
+                    cv.animate()
+                        .alpha(1f)
+                        .setDuration(dur)
+                        .setInterpolator(AppleMotion.appleCurve())
+                        .start()
+                }
+            } else {
+                if (dur <= 0L || cv.visibility != View.VISIBLE) {
+                    cv.alpha = 1f
+                    cv.visibility = View.GONE
+                } else {
+                    cv.animate()
+                        .alpha(0f)
+                        .setDuration(dur)
+                        .setInterpolator(AppleMotion.appleCurve())
+                        .withEndAction {
+                            cv.visibility = View.GONE
+                            cv.alpha = 1f
+                        }
+                        .start()
+                }
+            }
+        }
+
+        fun refreshRecorderBarVisuals(
+            lastActionLabel: String? = null,
+            animateState: Boolean = true,
+            pulseFeedback: Boolean = false
+        ) {
             val count = recordedActions.size
-            val borderColor = if (capturePaused) UiKit.ACCENT_AMBER else UiKit.ACCENT_RED
-            bar.background = UiKit.roundedBg(0xF20F172A.toInt(), UiKit.dpF(ctx, 20f), UiKit.dp(ctx, 2), borderColor)
-            statusDot.background = UiKit.circleBg(if (capturePaused) UiKit.ACCENT_AMBER else UiKit.ACCENT_RED)
+            val targetBorderColor = if (capturePaused) UiKit.ACCENT_AMBER else UiKit.ACCENT_RED
+            val targetPauseBtnColor = if (capturePaused) UiKit.ACCENT_BLUE else UiKit.ACCENT_AMBER
+            val stateDur = if (animateState) AppleMotion.effectiveDuration(service, AppleMotion.DURATION_MICRO_MS) else 0L
+
+            if (stateDur <= 0L || (currentBorderColor == targetBorderColor && currentPauseBtnColor == targetPauseBtnColor)) {
+                recorderStateAnimator?.cancel()
+                recorderStateAnimator = null
+                currentBorderColor = targetBorderColor
+                currentPauseBtnColor = targetPauseBtnColor
+                barBgDrawable.setStroke(barStrokePx, targetBorderColor)
+                statusDotDrawable.setColor(targetBorderColor)
+                pauseBtnBgDrawable.setColor(targetPauseBtnColor)
+            } else {
+                val fromBorder = currentBorderColor
+                val fromBtn = currentPauseBtnColor
+                recorderStateAnimator?.cancel()
+                recorderStateAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = stateDur
+                    interpolator = AppleMotion.appleCurve()
+                    addUpdateListener { va ->
+                        val f = va.animatedValue as Float
+                        currentBorderColor = UiKit.blendColor(fromBorder, targetBorderColor, f)
+                        currentPauseBtnColor = UiKit.blendColor(fromBtn, targetPauseBtnColor, f)
+                        barBgDrawable.setStroke(barStrokePx, currentBorderColor)
+                        statusDotDrawable.setColor(currentBorderColor)
+                        pauseBtnBgDrawable.setColor(currentPauseBtnColor)
+                    }
+                    start()
+                }
+            }
+
             statusTv.text = when {
                 capturePaused && count == 0 -> "待命穿透 · 切到目标页面后点「开始」"
                 capturePaused -> "已暂停（$count 步）· 可自由操作页面"
@@ -2930,16 +3059,30 @@ class OverlayController(
                 lastActionLabel != null -> "$modeTag（$count 步 · $lastActionLabel）"
                 else -> "$modeTag（$count 步）"
             }
-            if (capturePaused) {
-                pauseResumeBtn.text = if (count == 0) "开始" else "继续"
-                pauseResumeBtn.background = UiKit.roundedBg(UiKit.ACCENT_BLUE, UiKit.dpF(ctx, 99f))
-            } else {
-                pauseResumeBtn.text = "暂停"
-                pauseResumeBtn.background = UiKit.roundedBg(UiKit.ACCENT_AMBER, UiKit.dpF(ctx, 99f))
+            pauseResumeBtn.text = when {
+                capturePaused && count == 0 -> "开始"
+                capturePaused -> "继续"
+                else -> "暂停"
             }
+
             undoBtn.isEnabled = count > 0
-            undoBtn.alpha = if (count > 0) 1f else 0.42f
-            captureViewRef?.visibility = if (capturePaused) View.GONE else View.VISIBLE
+            val targetUndoAlpha = if (count > 0) 1f else 0.42f
+            undoBtn.animate().cancel()
+            if (stateDur <= 0L) {
+                undoBtn.alpha = targetUndoAlpha
+            } else {
+                undoBtn.animate()
+                    .alpha(targetUndoAlpha)
+                    .setDuration(stateDur)
+                    .setInterpolator(AppleMotion.appleCurve())
+                    .start()
+            }
+
+            animateCaptureCanvasVisibility(visible = !capturePaused, animate = animateState)
+            updateLiveDotPulse(activeRecording = !capturePaused)
+            if (pulseFeedback) {
+                pulseStepFeedback()
+            }
         }
 
         fun recordGesture(
@@ -2985,7 +3128,7 @@ class OverlayController(
             }
             recordedActions.add(action)
             recordedEndTimes.add(endTs)
-            refreshRecorderBarVisuals(lastActionLabel = action.type.label)
+            refreshRecorderBarVisuals(lastActionLabel = action.type.label, animateState = true, pulseFeedback = true)
             if (shizukuPassThrough) {
                 ensureTouchIndicator()
                 touchIndicatorView?.visibility = View.VISIBLE
@@ -3021,7 +3164,7 @@ class OverlayController(
         }.apply {
             minHeight = btnMinH
             minimumHeight = btnMinH
-            background = UiKit.roundedBg(UiKit.ACCENT_AMBER, UiKit.dpF(ctx, 99f))
+            background = pauseBtnBgDrawable
         }
 
         undoBtn = UiKit.makePillButton(ctx, "撤销", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 14f, padH = 15, padV = 10) {
@@ -3041,7 +3184,7 @@ class OverlayController(
                     pauseStartedElapsedMs = nowElapsed
                 }
                 captureViewRef?.undoLast()
-                refreshRecorderBarVisuals()
+                refreshRecorderBarVisuals(animateState = true, pulseFeedback = true)
             }
         }.apply {
             minHeight = btnMinH
@@ -3050,6 +3193,7 @@ class OverlayController(
         }
 
         saveBtn = UiKit.makePillButton(ctx, "完成保存", UiKit.ACCENT_GREEN, Color.WHITE, textSizeSp = 14f, padH = 16, padV = 10) {
+            if (recorderBarClosing) return@makePillButton
             if (recordedActions.isEmpty()) {
                 Toast.makeText(
                     service,
@@ -3058,18 +3202,19 @@ class OverlayController(
                 ).show()
                 return@makePillButton
             }
-            dismissRecorder()
             val (recW, recH) = TaskStore.screenSize(service)
             val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
             val task = ClickTask(
                 name = "录制任务 $ts",
                 loopCount = 1,
-                actions = recordedActions,
+                actions = recordedActions.toMutableList(),
                 isRecorded = true,
                 refWidth = recW,
                 refHeight = recH
             )
-            onComplete(task)
+            dismissRecorderAnimated {
+                onComplete(task)
+            }
         }.apply {
             minHeight = btnMinH
             minimumHeight = btnMinH
@@ -3077,10 +3222,12 @@ class OverlayController(
         }
 
         cancelBtn = UiKit.makePillButton(ctx, "取消", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 14f, padH = 15, padV = 10) {
+            if (recorderBarClosing) return@makePillButton
             val prev = savedTaskBeforeRecord
             val prevBlank = savedBlankDraftBeforeRecord
-            dismissRecorder()
-            if (prev != null) showTask(prev, isBlankDraft = prevBlank)
+            dismissRecorderAnimated {
+                if (prev != null) showTask(prev, isBlankDraft = prevBlank)
+            }
         }.apply {
             minHeight = btnMinH
             minimumHeight = btnMinH
@@ -3233,7 +3380,22 @@ class OverlayController(
         makeRecorderBarDraggable(statusRow, bar, attachedBarLp, attachedBarWm)
         makeRecorderBarDraggable(bar, bar, attachedBarLp, attachedBarWm)
 
-        refreshRecorderBarVisuals()
+        refreshRecorderBarVisuals(animateState = false)
+        // Apple Dynamic Island top-anchored bloom entrance (stays 100% inside WindowManager bounds, zero clip/relayout)
+        if (!AppleMotion.isReducedMotion(service)) {
+            bar.pivotX = barWidth * 0.5f
+            bar.pivotY = 0f
+            bar.alpha = 0f
+            bar.scaleX = 0.90f
+            bar.scaleY = 0.88f
+            bar.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260L)
+                .setInterpolator(AppleMotion.appleCurve())
+                .start()
+        }
         lastObservedLandscape = isLandscape
         lastObservedWidth = sw
         lastObservedHeight = sh
@@ -3299,6 +3461,33 @@ class OverlayController(
         var downY = 0f
         var initX = 0
         var initY = 0
+        var dragging = false
+        val dragSlop = UiKit.dpF(service, 5f)
+        fun setDragVisual(activeDrag: Boolean) {
+            if (AppleMotion.isReducedMotion(service)) return
+            target.animate().cancel()
+            if (target.width > 0 && target.height > 0) {
+                target.pivotX = target.width * 0.5f
+                target.pivotY = target.height * 0.5f
+            }
+            if (activeDrag) {
+                target.animate()
+                    .scaleX(0.985f)
+                    .scaleY(0.985f)
+                    .alpha(0.94f)
+                    .setDuration(AppleMotion.DURATION_PRESS_DOWN_MS)
+                    .setInterpolator(AppleMotion.appleCurve())
+                    .start()
+            } else {
+                target.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(AppleMotion.DURATION_MICRO_MS)
+                    .setInterpolator(AppleMotion.springInterpolator())
+                    .start()
+            }
+        }
         handle.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -3307,28 +3496,43 @@ class OverlayController(
                     downY = ev.rawY
                     initX = lp.x
                     initY = lp.y
+                    dragging = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (activePointerId == MotionEvent.INVALID_POINTER_ID || ev.findPointerIndex(activePointerId) != 0) {
                         return@setOnTouchListener true
                     }
+                    val dx = ev.rawX - downX
+                    val dy = ev.rawY - downY
+                    if (!dragging && (abs(dx) > dragSlop || abs(dy) > dragSlop)) {
+                        dragging = true
+                        setDragVisual(true)
+                    }
                     val (sw, sh) = TaskStore.screenSize(service)
                     val tw = target.width.coerceAtLeast(UiKit.dp(service, 240))
                     val th = target.height.coerceAtLeast(UiKit.dp(service, 44))
-                    lp.x = (initX + ev.rawX - downX).roundToInt().coerceIn(0, (sw - tw).coerceAtLeast(0))
-                    lp.y = (initY + ev.rawY - downY).roundToInt().coerceIn(0, (sh - th).coerceAtLeast(0))
+                    lp.x = (initX + dx).roundToInt().coerceIn(0, (sw - tw).coerceAtLeast(0))
+                    lp.y = (initY + dy).roundToInt().coerceIn(0, (sh - th).coerceAtLeast(0))
                     runCatching { if (target.isAttachedToWindow) windowMgr.updateViewLayout(target, lp) }
                     true
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
                     if (ev.getPointerId(ev.actionIndex) == activePointerId) {
                         activePointerId = MotionEvent.INVALID_POINTER_ID
+                        if (dragging) {
+                            dragging = false
+                            setDragVisual(false)
+                        }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     activePointerId = MotionEvent.INVALID_POINTER_ID
+                    if (dragging) {
+                        dragging = false
+                        setDragVisual(false)
+                    }
                     true
                 }
                 else -> true
@@ -3336,7 +3540,53 @@ class OverlayController(
         }
     }
 
+    private fun dismissRecorderAnimated(onFinished: () -> Unit = {}) {
+        val barView = recorderBar
+        val exitDur = AppleMotion.effectiveDuration(service, 160L)
+        if (barView == null || exitDur <= 0L || !barView.isAttachedToWindow) {
+            dismissRecorder()
+            onFinished()
+            return
+        }
+        recorderBarClosing = true
+        // Immediately stop capture & hide touch-intercepting canvas so touches pass through right away
+        val wasRecording = shizukuRecordingActive
+        shizukuRecordingActive = false
+        recorderPollRunnable?.let { mainHandler.removeCallbacks(it) }
+        recorderPollRunnable = null
+        if (wasRecording) {
+            runRecorderBg { ShizukuManager.stopTouchRecording() }
+        }
+        recorderCanvas?.let { cv ->
+            cv.animate().cancel()
+            cv.visibility = View.GONE
+        }
+        recorderDotPulseAnimator?.cancel()
+        recorderDotPulseAnimator = null
+        barView.animate().withEndAction(null).cancel()
+        if (barView.width > 0) {
+            barView.pivotX = barView.width * 0.5f
+            barView.pivotY = 0f
+        }
+        barView.animate()
+            .alpha(0f)
+            .scaleX(0.92f)
+            .scaleY(0.90f)
+            .setDuration(exitDur)
+            .setInterpolator(AppleMotion.appleCurve())
+            .withEndAction {
+                dismissRecorder()
+                onFinished()
+            }
+            .start()
+    }
+
     private fun dismissRecorder() {
+        recorderBarClosing = false
+        recorderStateAnimator?.cancel()
+        recorderStateAnimator = null
+        recorderDotPulseAnimator?.cancel()
+        recorderDotPulseAnimator = null
         val hadRecorder = recorderBar != null || recorderCanvas != null || shizukuRecordingActive
         val wasRecording = shizukuRecordingActive
         shizukuRecordingActive = false
@@ -3348,6 +3598,8 @@ class OverlayController(
 
         val barView = recorderBar
         val canvasView = recorderCanvas
+        barView?.animate()?.withEndAction(null)?.cancel()
+        canvasView?.animate()?.withEndAction(null)?.cancel()
         recorderBar = null
         recorderBarParams = null
         recorderBarOrientationUpdater = null
