@@ -848,7 +848,25 @@ class OverlayController(
             }
         }
 
-        // 4. 设置 (Quick task + global settings right inside the overlay)
+        // 4. 保存 (Save current key layout in-place or save as a new named preset right inside the game)
+        val savePlanBtn = makeItem(SidebarIconType.SAVE_PLAN, "保存") {
+            if (running || paused) {
+                Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再保存方案" else "请先停止任务再保存方案", Toast.LENGTH_SHORT).show()
+            } else {
+                showSavePlanDialog()
+            }
+        }
+
+        // 5. 方案 (Quickly switch between previously saved key-layout schemes without leaving the game)
+        val switchPlanBtn = makeItem(SidebarIconType.SWITCH_PLAN, "方案") {
+            if (running || paused) {
+                Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再切换方案" else "请先停止任务再切换方案", Toast.LENGTH_SHORT).show()
+            } else {
+                showSwitchPlanDialog()
+            }
+        }
+
+        // 6. 设置 (Quick task + global settings right inside the overlay)
         val settingsBtn = makeItem(SidebarIconType.SETTINGS, "设置") {
             if (running || paused) {
                 Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再修改设置" else "请先停止任务再修改设置", Toast.LENGTH_SHORT).show()
@@ -857,7 +875,7 @@ class OverlayController(
             }
         }
 
-        // 5. 录制 (Direct gesture recorder over current app, then auto-loads recorded task into sidebar)
+        // 7. 录制 (Direct gesture recorder over current app, then auto-loads recorded task into sidebar)
         val recordBtn = makeItem(SidebarIconType.RECORD, "录制") {
             if (running || paused) {
                 Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再开始录制" else "请先停止任务再开始录制", Toast.LENGTH_SHORT).show()
@@ -875,7 +893,7 @@ class OverlayController(
             }
         }
 
-        // 6. 隐藏 / 显示
+        // 8. 隐藏 / 显示
         val toggleHideBtn = makeItem(SidebarIconType.HIDE_TARGETS, "隐藏") {
             markersVisible = !markersVisible
             applyMarkerVisibility()
@@ -883,25 +901,10 @@ class OverlayController(
         }
         hideBtn = toggleHideBtn
 
-        // 7. 保存退出 (Conflict-safe: never overwrite newer task saved in TaskEditorActivity)
-        val saveExitBtn = makeItem(SidebarIconType.SAVE_EXIT, "保存退出") {
+        // 9. 退出 (Cleanly stops execution and closes the floating bar; dedicated 「保存」 handles explicit scheme saving)
+        val exitBtn = makeItem(SidebarIconType.SAVE_EXIT, "退出") {
             onStopRequest()
-            val cur = currentTask
-            if (cur != null) {
-                val disk = TaskStore.getTask(service, cur.id)
-                val diskIsNewer = disk != null && disk.updatedAtMillis > loadedTaskUpdatedAt
-                if (diskIsNewer) {
-                    TaskStore.setActiveTaskId(service, disk.id)
-                    Toast.makeText(service, "已退出浮窗（保留编辑页最新保存配置）", Toast.LENGTH_SHORT).show()
-                } else if (overlayDirty || disk == null) {
-                    commitOverlayEdit(cur)
-                    TaskStore.setActiveTaskId(service, cur.id)
-                    Toast.makeText(service, "已保存任务并退出浮窗", Toast.LENGTH_SHORT).show()
-                } else {
-                    TaskStore.setActiveTaskId(service, cur.id)
-                    Toast.makeText(service, "已保存任务并退出浮窗", Toast.LENGTH_SHORT).show()
-                }
-            }
+            Toast.makeText(service, "已退出悬浮窗", Toast.LENGTH_SHORT).show()
             dismissAll()
         }
 
@@ -910,13 +913,15 @@ class OverlayController(
         }
         foldDividerView = foldDivider
 
-        middleItemButtons = listOf(addBtn, delBtn, settingsBtn, recordBtn, toggleHideBtn, saveExitBtn)
+        middleItemButtons = listOf(addBtn, delBtn, savePlanBtn, switchPlanBtn, settingsBtn, recordBtn, toggleHideBtn, exitBtn)
         middleBox.addView(addBtn)
         middleBox.addView(delBtn)
+        middleBox.addView(savePlanBtn)
+        middleBox.addView(switchPlanBtn)
         middleBox.addView(settingsBtn)
         middleBox.addView(recordBtn)
         middleBox.addView(toggleHideBtn)
-        middleBox.addView(saveExitBtn)
+        middleBox.addView(exitBtn)
         middleBox.addView(foldDivider)
 
         // 8. 折叠 / 展开 (Bottom/right subtle chevron toggle)
@@ -1059,6 +1064,7 @@ class OverlayController(
         positiveLabel: String? = null,
         onPositive: (() -> Boolean)? = null,
         neutralLabel: String? = null,
+        neutralBgColor: Int = 0xFF7F1D1D.toInt(),
         onNeutral: (() -> Unit)? = null,
         negativeLabel: String = "取消",
         landscapeWidthFraction: Float = 0.58f,
@@ -1126,7 +1132,7 @@ class OverlayController(
             setPadding(0, UiKit.dp(ctx, if (isLandscape) 8 else 12), 0, 0)
         }
         if (neutralLabel != null && onNeutral != null) {
-            val neutralBtn = UiKit.makePillButton(ctx, neutralLabel, 0xFF7F1D1D.toInt(), Color.WHITE, 12f, 12, 6) {
+            val neutralBtn = UiKit.makePillButton(ctx, neutralLabel, neutralBgColor, Color.WHITE, 12f, 12, 6) {
                 onNeutral()
                 dialogRef?.dismiss()
             }.apply {
@@ -1199,6 +1205,252 @@ class OverlayController(
         }
         card.requestFocus()
         return dialog
+    }
+
+    /**
+     * Save current on-screen key layout either by updating the current scheme or saving as a brand-new named scheme.
+     */
+    private fun showSavePlanDialog() {
+        val task = currentTask ?: return
+        val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val (sw, sh) = TaskStore.screenSize(service)
+        val isLandscape = sw > sh
+
+        val container = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val loopText = if (task.loopCount == 0) "无限循环" else "循环 ${task.loopCount} 次"
+        container.addView(TextView(ctx).apply {
+            text = "当前键位：${task.actions.size} 个动作 · $loopText · 分辨率 ${sw}×${sh}"
+            textSize = if (isLandscape) 11f else 12f
+            setTextColor(0xFF38BDF8.toInt())
+            setPadding(0, 0, 0, UiKit.dp(ctx, if (isLandscape) 6 else 8))
+        })
+
+        val (rowName, etName) = UiKit.makeNumberInputRow(
+            ctx,
+            "方案名称",
+            task.name,
+            "输入键位方案名称",
+            isNumber = false,
+            compact = isLandscape
+        )
+        container.addView(rowName)
+
+        container.addView(TextView(ctx).apply {
+            text = "提示：「保存当前」将覆盖原方案；修改名称后点「另存新方案」可保留旧键位并新建一套。"
+            textSize = 11f
+            setTextColor(0xFF94A3B8.toInt())
+            setPadding(0, UiKit.dp(ctx, 6), 0, UiKit.dp(ctx, 2))
+        })
+
+        showCompactOverlayDialog(
+            title = "保存键位方案",
+            bodyContent = container,
+            positiveLabel = "保存当前",
+            onPositive = {
+                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog true
+                val newName = etName.text.toString().trim().ifEmpty { task.name }
+                task.name = newName
+                if (task.actions.isNotEmpty() || task.refWidth <= 0 || task.refHeight <= 0) {
+                    task.refWidth = sw
+                    task.refHeight = sh
+                }
+                commitOverlayEdit(task)
+                TaskStore.setActiveTaskId(service, task.id)
+                Toast.makeText(service, "已保存方案「${task.name}」（${task.actions.size} 个键位）", Toast.LENGTH_SHORT).show()
+                true
+            },
+            neutralLabel = "另存新方案",
+            neutralBgColor = 0xFF0F766E.toInt(),
+            onNeutral = {
+                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog
+                val typed = etName.text.toString().trim()
+                val newName = when {
+                    typed.isEmpty() -> "${task.name} (${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())})"
+                    typed == task.name -> "$typed (${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())})"
+                    else -> typed
+                }
+                val savedCopy = task.deepCopy(newId = true, newName = newName).apply {
+                    refWidth = sw
+                    refHeight = sh
+                }
+                TaskStore.upsertTask(service, savedCopy)
+                TaskStore.setActiveTaskId(service, savedCopy.id)
+                currentTask = savedCopy
+                loadedTaskUpdatedAt = savedCopy.updatedAtMillis
+                overlayDirty = false
+                pendingExternalTask = null
+                onOverlayStateChanged()
+                Toast.makeText(service, "已另存为新方案「${savedCopy.name}」（${savedCopy.actions.size} 个键位）", Toast.LENGTH_SHORT).show()
+            },
+            negativeLabel = "取消",
+            landscapeWidthFraction = 0.54f,
+            landscapeMaxWidthDp = 460
+        )
+    }
+
+    /**
+     * Quick in-overlay scheme switcher so gamers can pick any saved key-layout preset or start a blank scheme in one tap.
+     */
+    private fun showSwitchPlanDialog() {
+        val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val (sw, sh) = TaskStore.screenSize(service)
+        val isLandscape = sw > sh
+        val tasks = TaskStore.loadTasks(service)
+        val curId = currentTask?.id
+
+        val listBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        var pickerRef: Dialog? = null
+
+        fun activateScheme(selected: ClickTask) {
+            if (controlBarView == null || isShutDown) return
+            val prepared = if (selected.refWidth > 0 && selected.refHeight > 0 &&
+                (selected.refWidth != sw || selected.refHeight != sh) &&
+                (selected.refWidth > selected.refHeight) == (sw > sh)
+            ) {
+                selected.scaledTo(sw, sh)
+            } else {
+                selected.deepCopy()
+            }
+            TaskStore.setActiveTaskId(service, prepared.id)
+            currentTask = prepared
+            loadedTaskUpdatedAt = prepared.updatedAtMillis
+            overlayDirty = false
+            pendingExternalTask = null
+            rebuildMarkers()
+            updateControlBarUi()
+            onOverlayStateChanged()
+            Toast.makeText(service, "已切换方案「${prepared.name}」（${prepared.actions.size} 个键位）", Toast.LENGTH_SHORT).show()
+            pickerRef?.dismiss()
+        }
+
+        if (tasks.isEmpty()) {
+            listBox.addView(TextView(ctx).apply {
+                text = "暂无已保存方案，点击下方「＋ 空白方案」开始布点"
+                textSize = 13f
+                setTextColor(0xFF94A3B8.toInt())
+                gravity = Gravity.CENTER
+                setPadding(0, UiKit.dp(ctx, 18), 0, UiKit.dp(ctx, 18))
+            })
+        } else {
+            tasks.forEachIndexed { idx, t ->
+                val isCurrent = t.id == curId
+                val itemCard = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = UiKit.roundedBg(
+                        if (isCurrent) 0xFF172947.toInt() else 0xFF1A263C.toInt(),
+                        UiKit.dpF(ctx, 14f),
+                        UiKit.dp(ctx, 1),
+                        if (isCurrent) 0xFF38BDF8.toInt() else 0x22FFFFFF
+                    )
+                    val ph = UiKit.dp(ctx, 12)
+                    val pv = UiKit.dp(ctx, if (isLandscape) 8 else 10)
+                    setPadding(ph, pv, ph, pv)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (idx > 0) topMargin = UiKit.dp(ctx, 6)
+                    }
+                    UiKit.attachPressBounce(this, pressedScale = 0.96f)
+                    setOnClickListener { activateScheme(t) }
+                }
+
+                val infoCol = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val titleRow = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                titleRow.addView(TextView(ctx).apply {
+                    text = t.name
+                    textSize = if (isLandscape) 13f else 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                })
+                if (isCurrent) {
+                    titleRow.addView(TextView(ctx).apply {
+                        text = "当前"
+                        textSize = 10f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(0xFF38BDF8.toInt())
+                        background = UiKit.roundedBg(0x2838BDF8, UiKit.dpF(ctx, 99f))
+                        setPadding(UiKit.dp(ctx, 6), UiKit.dp(ctx, 1), UiKit.dp(ctx, 6), UiKit.dp(ctx, 1))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { marginStart = UiKit.dp(ctx, 6) }
+                    })
+                }
+                val loopLabel = if (t.loopCount == 0) "无限循环" else "循环 ${t.loopCount} 次"
+                val orientHint = when {
+                    t.refWidth <= 0 || t.refHeight <= 0 -> ""
+                    t.refWidth > t.refHeight -> " · 横屏 ${t.refWidth}×${t.refHeight}"
+                    else -> " · 竖屏 ${t.refWidth}×${t.refHeight}"
+                }
+                infoCol.addView(titleRow)
+                infoCol.addView(TextView(ctx).apply {
+                    text = "${t.actions.size} 个键位 · $loopLabel$orientHint"
+                    textSize = 11f
+                    setTextColor(0xFF94A3B8.toInt())
+                    setPadding(0, UiKit.dp(ctx, 2), 0, 0)
+                })
+
+                val actionPill = TextView(ctx).apply {
+                    text = if (isCurrent) "已选中" else "加载"
+                    textSize = 11.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(if (isCurrent) 0xFF38BDF8.toInt() else Color.WHITE)
+                    background = UiKit.roundedBg(
+                        if (isCurrent) 0x2238BDF8 else UiKit.ACCENT_BLUE,
+                        UiKit.dpF(ctx, 10f)
+                    )
+                    setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 5), UiKit.dp(ctx, 10), UiKit.dp(ctx, 5))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = UiKit.dp(ctx, 8) }
+                }
+
+                itemCard.addView(infoCol)
+                itemCard.addView(actionPill)
+                listBox.addView(itemCard)
+            }
+        }
+
+        pickerRef = showCompactOverlayDialog(
+            title = "选择键位方案（共 ${tasks.size} 个）",
+            bodyContent = listBox,
+            neutralLabel = "＋ 空白方案",
+            neutralBgColor = 0xFF0F766E.toInt(),
+            onNeutral = {
+                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog
+                val settings = TaskStore.loadSettings(service)
+                val ts = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                val blank = ClickTask(
+                    name = "新方案 $ts",
+                    loopCount = settings.defaultLoopCount,
+                    refWidth = sw,
+                    refHeight = sh
+                )
+                TaskStore.upsertTask(service, blank)
+                TaskStore.setActiveTaskId(service, blank.id)
+                currentTask = blank
+                loadedTaskUpdatedAt = blank.updatedAtMillis
+                overlayDirty = false
+                pendingExternalTask = null
+                rebuildMarkers()
+                updateControlBarUi()
+                onOverlayStateChanged()
+                Toast.makeText(service, "已新建空白方案「${blank.name}」，布点后点「保存」即可", Toast.LENGTH_SHORT).show()
+            },
+            negativeLabel = "关闭",
+            landscapeWidthFraction = 0.58f,
+            landscapeMaxWidthDp = 500
+        )
     }
 
     private fun showQuickSettingsDialog() {
@@ -2444,8 +2696,8 @@ class OverlayController(
                 w += stopResetMarginDp + btnWDp
             }
             if (!collapsed) {
-                // 6 horizontal tool buttons + 1dp vertical hairline divider with lead/trail margins
-                w += firstMiddleMarginDp + btnWDp * 6 + itemMarginDp * 5 + dividerLeadDp + 1 + dividerTrailDp
+                // 8 horizontal tool buttons (添加/删除/保存/方案/设置/录制/隐藏/退出) + 1dp vertical hairline divider
+                w += firstMiddleMarginDp + btnWDp * 8 + itemMarginDp * 7 + dividerLeadDp + 1 + dividerTrailDp
             }
             return w
         }
@@ -2459,8 +2711,8 @@ class OverlayController(
                 h += stopResetMarginDp + btnHDp
             }
             if (!collapsed) {
-                // 6 vertical tool buttons + 1dp horizontal hairline divider with lead/trail margins
-                h += firstMiddleMarginDp + btnHDp * 6 + itemMarginDp * 5 + dividerLeadDp + 1 + dividerTrailDp
+                // 8 vertical tool buttons + 1dp horizontal hairline divider with lead/trail margins
+                h += firstMiddleMarginDp + btnHDp * 8 + itemMarginDp * 7 + dividerLeadDp + 1 + dividerTrailDp
             }
             return h
         }
@@ -2475,39 +2727,39 @@ class OverlayController(
 
         fun sidebarSpec(horizontal: Boolean, compactVertical: Boolean = false): SidebarLayoutSpec = when {
             horizontal -> {
-                // Sleek Horizontal Landscape Liquid Glass dock: 56dp tall, 104dp collapsed ([启动][> 展开]), 413dp expanded!
+                // Sleek Horizontal Landscape Liquid Glass dock: 56dp tall, 99dp collapsed ([启动][> 展开]), 468dp expanded (8 tools)!
                 SidebarLayoutSpec(
                     horizontal = true,
                     railPadDp = 5,
                     outerCornerDp = 17f,
                     innerCornerDp = 12f,
-                    topBtnWDp = 50,
+                    topBtnWDp = 48,
                     topBtnHDp = 46,
-                    btnWDp = 48,
+                    btnWDp = 44,
                     btnHDp = 46,
-                    foldBtnWDp = 42,
+                    foldBtnWDp = 40,
                     foldBtnHDp = 46,
-                    stopResetMarginDp = 3,
-                    firstMiddleMarginDp = 5,
-                    itemMarginDp = 2,
+                    stopResetMarginDp = 2,
+                    firstMiddleMarginDp = 4,
+                    itemMarginDp = 1,
                     dividerLeadDp = 3,
                     dividerTrailDp = 2,
-                    foldMarginDp = 2
+                    foldMarginDp = 1
                 )
             }
             compactVertical -> {
-                // Compact vertical fallback for unusually short portrait/split windows (~298dp tall)
+                // Compact vertical fallback for short vertical/split windows (~347dp tall)
                 SidebarLayoutSpec(
                     horizontal = false,
                     railPadDp = 4,
                     outerCornerDp = 15f,
                     innerCornerDp = 11f,
                     topBtnWDp = 46,
-                    topBtnHDp = 42,
+                    topBtnHDp = 40,
                     btnWDp = 46,
-                    btnHDp = 34,
+                    btnHDp = 32,
                     foldBtnWDp = 46,
-                    foldBtnHDp = 30,
+                    foldBtnHDp = 28,
                     stopResetMarginDp = 2,
                     firstMiddleMarginDp = 3,
                     itemMarginDp = 1,
@@ -2517,23 +2769,23 @@ class OverlayController(
                 )
             }
             else -> {
-                // Full Apple Liquid Glass portrait vertical rail (~431dp tall)
+                // Full Apple Liquid Glass portrait vertical rail (~460dp tall for 8 tools)
                 SidebarLayoutSpec(
                     horizontal = false,
-                    railPadDp = 6,
-                    outerCornerDp = 20f,
-                    innerCornerDp = 14f,
-                    topBtnWDp = 56,
-                    topBtnHDp = 54,
-                    btnWDp = 56,
-                    btnHDp = 46,
-                    foldBtnWDp = 56,
-                    foldBtnHDp = 38,
+                    railPadDp = 5,
+                    outerCornerDp = 18f,
+                    innerCornerDp = 13f,
+                    topBtnWDp = 52,
+                    topBtnHDp = 50,
+                    btnWDp = 52,
+                    btnHDp = 42,
+                    foldBtnWDp = 52,
+                    foldBtnHDp = 36,
                     stopResetMarginDp = 3,
-                    firstMiddleMarginDp = 7,
+                    firstMiddleMarginDp = 6,
                     itemMarginDp = 2,
-                    dividerLeadDp = 5,
-                    dividerTrailDp = 3,
+                    dividerLeadDp = 4,
+                    dividerTrailDp = 2,
                     foldMarginDp = 1
                 )
             }

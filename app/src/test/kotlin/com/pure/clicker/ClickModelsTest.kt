@@ -177,18 +177,18 @@ class ClickModelsTest {
         assertEquals(compactVert.innerCornerDp + compactVert.railPadDp, compactVert.outerCornerDp, 0.01f)
         assertEquals(portraitVert.innerCornerDp + portraitVert.railPadDp, portraitVert.outerCornerDp, 0.01f)
 
-        // Horizontal landscape bar: slim ~56dp height, ~104dp collapsed ([启动][> 展开]), fits comfortably on 640dp+ wide screens
+        // Horizontal landscape bar (8 tools): slim 56dp height, ~99dp collapsed, ~468dp expanded (~514dp paused)
         assertEquals(56, horiz.estimatedHeightDp(collapsed = false, paused = false))
         assertEquals(56, horiz.estimatedHeightDp(collapsed = true, paused = false))
         val horizCollapsedW = horiz.estimatedWidthDp(collapsed = true, paused = false)
         val horizExpandedW = horiz.estimatedWidthDp(collapsed = false, paused = false)
         val horizPausedW = horiz.estimatedWidthDp(collapsed = false, paused = true)
-        assertTrue("horizCollapsedW=$horizCollapsedW should be <= 120dp", horizCollapsedW <= 120)
-        assertTrue("horizExpandedW=$horizExpandedW should fit 640dp landscape width", horizExpandedW <= 440)
-        assertTrue("horizPausedW=$horizPausedW should fit 640dp landscape width", horizPausedW <= 490)
+        assertTrue("horizCollapsedW=$horizCollapsedW should be <= 110dp", horizCollapsedW <= 110)
+        assertTrue("horizExpandedW=$horizExpandedW should fit 640dp landscape width", horizExpandedW <= 480)
+        assertTrue("horizPausedW=$horizPausedW should fit 640dp landscape width", horizPausedW <= 530)
 
-        // Compact vertical fallback & normal portrait rail
-        assertTrue(compactVert.estimatedHeightDp(collapsed = false, paused = false) <= 320)
-        assertTrue(portraitVert.estimatedHeightDp(collapsed = false, paused = false) <= 460)
+        // Compact vertical fallback & normal portrait rail (8 tools)
+        assertTrue(compactVert.estimatedHeightDp(collapsed = false, paused = false) <= 360)
+        assertTrue(portraitVert.estimatedHeightDp(collapsed = false, paused = false) <= 480)
     }
 }
