@@ -19,6 +19,9 @@ import com.pure.clicker.model.GlobalSettings
 import com.pure.clicker.model.Point2D
 import com.pure.clicker.overlay.OverlayController
 import com.pure.clicker.shizuku.ShizukuManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class ClickerAccessibilityService : AccessibilityService() {
 
@@ -212,6 +215,9 @@ class ClickerAccessibilityService : AccessibilityService() {
     val currentOverlayTask: ClickTask?
         get() = if (::overlayController.isInitialized) overlayController.currentOverlayTask else null
 
+    val isOverlayUnsavedDraft: Boolean
+        get() = ::overlayController.isInitialized && overlayController.isShowingUnsavedDraft
+
     /**
      * Keeps an open floating overlay synchronized whenever the same task is saved in TaskEditorActivity,
      * preventing a stale overlay from later overwriting the newly saved steps/loops.
@@ -247,7 +253,27 @@ class ClickerAccessibilityService : AccessibilityService() {
         if (::engine.isInitialized && engine.isActive) engine.stop()
         val prepared = adaptTaskIfSameOrientation(task)
         TaskStore.setActiveTaskId(this, prepared.id)
-        val ok = overlayController.showTask(prepared)
+        val ok = overlayController.showTask(prepared, isBlankDraft = false)
+        notifyStateListeners()
+        return ok
+    }
+
+    /**
+     * Opens a fresh blank scheme directly in the floating overlay without saving to disk until
+     * the user actually adds at least one key/action.
+     */
+    fun showBlankDraftOverlay(): Boolean {
+        if (::engine.isInitialized && engine.isActive) engine.stop()
+        val (sw, sh) = TaskStore.screenSize(this)
+        val settings = TaskStore.loadSettings(this)
+        val ts = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        val blank = ClickTask(
+            name = "新方案 $ts",
+            loopCount = settings.defaultLoopCount,
+            refWidth = sw,
+            refHeight = sh
+        )
+        val ok = overlayController.showTask(blank, isBlankDraft = true)
         notifyStateListeners()
         return ok
     }

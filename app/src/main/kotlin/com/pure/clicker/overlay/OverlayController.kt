@@ -69,6 +69,9 @@ class OverlayController(
     val currentOverlayTask: ClickTask?
         get() = currentTask
 
+    val isShowingUnsavedDraft: Boolean
+        get() = controlBarView != null && isUnsavedDraft
+
     fun isShowingTask(taskId: String): Boolean =
         controlBarView != null && currentTask?.id == taskId
 
@@ -111,6 +114,8 @@ class OverlayController(
     private var currentTask: ClickTask? = null
     private var loadedTaskUpdatedAt: Long = 0L
     private var overlayDirty: Boolean = false
+    private var isUnsavedDraft: Boolean = false
+    private var startedAsBlankDraft: Boolean = false
     private var pendingExternalTask: ClickTask? = null
     private var running = false
     private var paused = false
@@ -147,6 +152,7 @@ class OverlayController(
     private var recorderBarParams: WindowManager.LayoutParams? = null
     private var recorderWm: WindowManager? = null
     private var savedTaskBeforeRecord: ClickTask? = null
+    private var savedBlankDraftBeforeRecord: Boolean = false
     @Volatile
     private var shizukuRecordingActive = false
     @Volatile
@@ -452,7 +458,7 @@ class OverlayController(
         }
     }
 
-    fun showTask(task: ClickTask): Boolean {
+    fun showTask(task: ClickTask, isBlankDraft: Boolean = false): Boolean {
         if (isShutDown) return false
         recordingGeneration++
         dismissActiveDialog()
@@ -462,12 +468,16 @@ class OverlayController(
         currentTask = task
         loadedTaskUpdatedAt = task.updatedAtMillis
         overlayDirty = false
+        isUnsavedDraft = isBlankDraft && task.actions.isEmpty()
+        startedAsBlankDraft = isBlankDraft
         pendingExternalTask = null
         if (controlBarView == null) {
             // Sweep any stray/orphaned overlay windows before attaching a fresh control bar
             purgeAllTrackedWindows(service)
             if (!attachControlBar()) {
                 currentTask = null
+                isUnsavedDraft = false
+                startedAsBlankDraft = false
                 onOverlayStateChanged()
                 return false
             }
@@ -480,6 +490,7 @@ class OverlayController(
             refreshSwipeLines()
         }
         updateControlBarUi()
+        onOverlayStateChanged()
         return true
     }
 
@@ -508,8 +519,23 @@ class OverlayController(
     }
 
     private fun commitOverlayEdit(task: ClickTask) {
+        if (shouldDiscardBlankDraft(startedAsBlankDraft, task.actions.size)) {
+            // Newly created blank scheme without any keys must NOT be auto-saved
+            if (!isUnsavedDraft) {
+                TaskStore.deleteTask(service, task.id)
+                isUnsavedDraft = true
+            }
+            overlayDirty = false
+            onOverlayStateChanged()
+            return
+        }
+        val wasUnsaved = isUnsavedDraft
+        isUnsavedDraft = false
         overlayDirty = true
         onTaskChanged(task)
+        if (wasUnsaved) {
+            TaskStore.setActiveTaskId(service, task.id)
+        }
         loadedTaskUpdatedAt = maxOf(loadedTaskUpdatedAt, task.updatedAtMillis)
         overlayDirty = false
         onOverlayStateChanged()
@@ -633,6 +659,8 @@ class OverlayController(
         currentTask = null
         loadedTaskUpdatedAt = 0L
         overlayDirty = false
+        isUnsavedDraft = false
+        startedAsBlankDraft = false
         pendingExternalTask = null
         running = false
         paused = false
@@ -901,10 +929,18 @@ class OverlayController(
         }
         hideBtn = toggleHideBtn
 
-        // 9. 退出 (Cleanly stops execution and closes the floating bar; dedicated 「保存」 handles explicit scheme saving)
+        // 9. 退出 (Cleanly stops execution and closes the floating bar; discards unsaved blank drafts with 0 keys)
         val exitBtn = makeItem(SidebarIconType.SAVE_EXIT, "退出") {
             onStopRequest()
-            Toast.makeText(service, "已退出悬浮窗", Toast.LENGTH_SHORT).show()
+            val discardedBlank = currentTask?.let { shouldDiscardBlankDraft(startedAsBlankDraft, it.actions.size) } == true
+            if (discardedBlank) {
+                currentTask?.let { cur ->
+                    if (!isUnsavedDraft) TaskStore.deleteTask(service, cur.id)
+                }
+                Toast.makeText(service, "未添加键位，已退出且未保存空白方案", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(service, "已退出悬浮窗", Toast.LENGTH_SHORT).show()
+            }
             dismissAll()
         }
 
@@ -1212,6 +1248,10 @@ class OverlayController(
      */
     private fun showSavePlanDialog() {
         val task = currentTask ?: return
+        if (shouldDiscardBlankDraft(startedAsBlankDraft, task.actions.size)) {
+            Toast.makeText(service, "空白方案暂无键位，请先点「添加」添加键位后再保存", Toast.LENGTH_SHORT).show()
+            return
+        }
         val ctx = ContextThemeWrapper(uiContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
         val (sw, sh) = TaskStore.screenSize(service)
         val isLandscape = sw > sh
@@ -1254,6 +1294,7 @@ class OverlayController(
                     task.refWidth = sw
                     task.refHeight = sh
                 }
+                startedAsBlankDraft = false
                 commitOverlayEdit(task)
                 TaskStore.setActiveTaskId(service, task.id)
                 Toast.makeText(service, "已保存方案「${task.name}」（${task.actions.size} 个键位）", Toast.LENGTH_SHORT).show()
@@ -1278,6 +1319,8 @@ class OverlayController(
                 currentTask = savedCopy
                 loadedTaskUpdatedAt = savedCopy.updatedAtMillis
                 overlayDirty = false
+                isUnsavedDraft = false
+                startedAsBlankDraft = false
                 pendingExternalTask = null
                 onOverlayStateChanged()
                 Toast.makeText(service, "已另存为新方案「${savedCopy.name}」（${savedCopy.actions.size} 个键位）", Toast.LENGTH_SHORT).show()
@@ -1315,6 +1358,8 @@ class OverlayController(
             currentTask = prepared
             loadedTaskUpdatedAt = prepared.updatedAtMillis
             overlayDirty = false
+            isUnsavedDraft = false
+            startedAsBlankDraft = false
             pendingExternalTask = null
             rebuildMarkers()
             updateControlBarUi()
@@ -1436,16 +1481,17 @@ class OverlayController(
                     refWidth = sw,
                     refHeight = sh
                 )
-                TaskStore.upsertTask(service, blank)
-                TaskStore.setActiveTaskId(service, blank.id)
+                // Do NOT persist blank draft until the user adds at least 1 key
                 currentTask = blank
                 loadedTaskUpdatedAt = blank.updatedAtMillis
                 overlayDirty = false
+                isUnsavedDraft = true
+                startedAsBlankDraft = true
                 pendingExternalTask = null
                 rebuildMarkers()
                 updateControlBarUi()
                 onOverlayStateChanged()
-                Toast.makeText(service, "已新建空白方案「${blank.name}」，布点后点「保存」即可", Toast.LENGTH_SHORT).show()
+                Toast.makeText(service, "已进入空白方案，添加键位后自动保存", Toast.LENGTH_SHORT).show()
             },
             negativeLabel = "关闭",
             landscapeWidthFraction = 0.58f,
@@ -2273,6 +2319,7 @@ class OverlayController(
         val recGen = ++recordingGeneration
         dismissRecorder()
         savedTaskBeforeRecord = currentTask?.deepCopy()
+        savedBlankDraftBeforeRecord = startedAsBlankDraft && isUnsavedDraft
         hideSidebarAndMarkersTemporarily()
 
         val tryShizukuPassThrough = ShizukuManager.isReady()
@@ -2404,10 +2451,11 @@ class OverlayController(
 
         val saveBtn = UiKit.makePillButton(ctx, "完成保存", UiKit.ACCENT_GREEN, Color.WHITE, textSizeSp = 11.5f, padH = 10, padV = 5) {
             val prev = savedTaskBeforeRecord
+            val prevBlank = savedBlankDraftBeforeRecord
             dismissRecorder()
             if (recordedActions.isEmpty()) {
                 Toast.makeText(service, "未录制到任何动作", Toast.LENGTH_SHORT).show()
-                if (prev != null) showTask(prev)
+                if (prev != null) showTask(prev, isBlankDraft = prevBlank)
             } else {
                 val (recW, recH) = TaskStore.screenSize(service)
                 val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
@@ -2430,8 +2478,9 @@ class OverlayController(
 
         val cancelBtn = UiKit.makePillButton(ctx, "取消", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 11.5f, padH = 8, padV = 5) {
             val prev = savedTaskBeforeRecord
+            val prevBlank = savedBlankDraftBeforeRecord
             dismissRecorder()
-            if (prev != null) showTask(prev)
+            if (prev != null) showTask(prev, isBlankDraft = prevBlank)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2724,6 +2773,12 @@ class OverlayController(
         private val globalAttachedWindows = LinkedHashMap<View, WindowManager>()
 
         fun isCompactHeightDp(screenHeightDp: Float): Boolean = screenHeightDp < 520f
+
+        /**
+         * Blank drafts with 0 keys are never auto-saved; once >=1 key is added they auto-save.
+         */
+        fun shouldDiscardBlankDraft(startedAsBlankDraft: Boolean, actionCount: Int): Boolean =
+            startedAsBlankDraft && actionCount <= 0
 
         fun sidebarSpec(horizontal: Boolean, compactVertical: Boolean = false): SidebarLayoutSpec = when {
             horizontal -> {

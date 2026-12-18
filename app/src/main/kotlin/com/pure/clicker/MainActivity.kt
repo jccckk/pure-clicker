@@ -487,12 +487,16 @@ class MainActivity : Activity() {
             UiKit.attachPressBounce(this, pressedScale = 0.97f)
             setOnClickListener {
                 val svc = ClickerAccessibilityService.instance
+                if (svc?.isOverlayUnsavedDraft == true) {
+                    Toast.makeText(this@MainActivity, "当前为空白方案，请在悬浮窗点「添加」布点（添加键位后自动保存）", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
                 val cur = (if (svc?.isOverlayShowing == true) svc.currentOverlayTask else null)
                     ?: TaskStore.getActiveTask(this@MainActivity)
                 if (cur != null) {
                     openActivityAnimated(Intent(this@MainActivity, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, cur.id))
                 } else {
-                    openActivityAnimated(Intent(this@MainActivity, TaskEditorActivity::class.java))
+                    launchBlankDraftFromMain()
                 }
             }
         }
@@ -577,7 +581,7 @@ class MainActivity : Activity() {
             }
 
         val newBtn = makeActionCard(AppleIconType.PLUS, UiKit.IOS_BLUE, "新建方案") {
-            openActivityAnimated(Intent(this, TaskEditorActivity::class.java))
+            launchBlankDraftFromMain()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = UiKit.dp(this@MainActivity, 6)
@@ -656,7 +660,7 @@ class MainActivity : Activity() {
             strokeColor = Color.TRANSPARENT,
             elevationDp = 4f
         ) {
-            openActivityAnimated(Intent(this, TaskEditorActivity::class.java))
+            launchBlankDraftFromMain()
         }
 
         header.addView(titleCol)
@@ -1141,10 +1145,10 @@ class MainActivity : Activity() {
         if (task != null) {
             val loopText = if (task.loopCount == 0) "无限循环" else "循环 ${task.loopCount} 次"
             activePlanNameTv.text = task.name
-            activePlanMetaTv.text = if (overlayTask != null) {
-                "${task.actions.size} 个动作 · $loopText · 浮窗运行方案"
-            } else {
-                "${task.actions.size} 个动作 · $loopText"
+            activePlanMetaTv.text = when {
+                svc?.isOverlayUnsavedDraft == true -> "0 个动作 · 空白方案（添加键位后自动保存）"
+                overlayTask != null -> "${task.actions.size} 个动作 · $loopText · 浮窗运行方案"
+                else -> "${task.actions.size} 个动作 · $loopText"
             }
             val firstType = task.actions.firstOrNull()?.type ?: ActionType.SINGLE_CLICK
             val (iconType, _, _) = AppleIconView.forActionType(firstType)
@@ -1193,6 +1197,19 @@ class MainActivity : Activity() {
             Toast.makeText(this, "已启动悬浮控制条（${task.name}）", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(this, "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun launchBlankDraftFromMain() {
+        ensureService { svc ->
+            val ok = svc.showBlankDraftOverlay()
+            heroOrb.setActiveState(active = ok, running = false, animate = true)
+            heroLabelTv.text = if (ok) "已启动浮窗" else "启动浮窗"
+            if (ok) {
+                Toast.makeText(this, "已新建空白方案，添加键位后将自动保存", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」", Toast.LENGTH_LONG).show()
+            }
         }
     }
 

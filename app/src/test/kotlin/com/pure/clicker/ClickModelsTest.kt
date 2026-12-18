@@ -191,4 +191,13 @@ class ClickModelsTest {
         assertTrue(compactVert.estimatedHeightDp(collapsed = false, paused = false) <= 360)
         assertTrue(portraitVert.estimatedHeightDp(collapsed = false, paused = false) <= 480)
     }
+
+    @Test
+    fun blankDraftDiscardsWhenEmptyAndAutoSavesOnceKeysAdded() {
+        assertTrue(OverlayController.shouldDiscardBlankDraft(startedAsBlankDraft = true, actionCount = 0))
+        assertFalse(OverlayController.shouldDiscardBlankDraft(startedAsBlankDraft = true, actionCount = 1))
+        assertFalse(OverlayController.shouldDiscardBlankDraft(startedAsBlankDraft = true, actionCount = 5))
+        // Existing saved schemes cleared to 0 keys should NOT be auto-deleted
+        assertFalse(OverlayController.shouldDiscardBlankDraft(startedAsBlankDraft = false, actionCount = 0))
+    }
 }
