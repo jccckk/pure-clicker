@@ -527,24 +527,26 @@ class OverlayController(
         val rail = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = UiKit.roundedBg(
-                0xEB0E1729.toInt(),
-                UiKit.dpF(service, if (compactLandscape) 18f else 22f),
+            // Exact Apple concentric corners: outer radius = inner squircle radius + rail padding (14+6=20dp, 12+5=17dp)
+            background = UiKit.gradientPillBg(
+                0xF0131D32.toInt(),
+                0xEB0B1222.toInt(),
+                UiKit.dpF(service, if (compactLandscape) 17f else 20f),
                 UiKit.dp(service, 1),
-                0x36FFFFFF
+                0x3EFFFFFF
             )
-            val p = UiKit.dp(service, if (compactLandscape) 4 else 5)
+            val p = UiKit.dp(service, if (compactLandscape) 5 else 6)
             setPadding(p, p, p, p)
             layoutTransition = LayoutTransition().apply {
                 setDuration(200L)
             }
         }
 
-        val btnW = UiKit.dp(service, if (compactLandscape) 42 else 46)
-        val btnH = UiKit.dp(service, if (compactLandscape) 37 else 44)
-        val topBtnH = UiKit.dp(service, if (compactLandscape) 39 else 46)
+        val btnW = UiKit.dp(service, if (compactLandscape) 48 else 56)
+        val btnH = UiKit.dp(service, if (compactLandscape) 39 else 46)
+        val topBtnH = UiKit.dp(service, if (compactLandscape) 46 else 54)
 
-        val estRailH = UiKit.dp(service, if (compactLandscape) 316 else 386)
+        val estRailH = UiKit.dp(service, if (compactLandscape) 352 else 432)
         val lp = baseScreenParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -620,7 +622,7 @@ class OverlayController(
         middleToolsContainer = middleBox
 
         // 2. 添加
-        val addBtn = makeItem(SidebarIconType.ADD_POINT, "添加") {
+        val addBtn = makeItem(SidebarIconType.ADD_POINT, "添加", topMarginDp = if (compactLandscape) 5 else 7) {
             if (running || paused) {
                 Toast.makeText(service, if (paused) "任务已暂停，请先点「停止」再编辑动作" else "请先暂停或停止任务再编辑动作", Toast.LENGTH_SHORT).show()
             } else {
@@ -681,8 +683,8 @@ class OverlayController(
         }
         hideBtn = toggleHideBtn
 
-        // 7. 保存退 (Conflict-safe: never overwrite newer task saved in TaskEditorActivity)
-        val saveExitBtn = makeItem(SidebarIconType.SAVE_EXIT, "保存退") {
+        // 7. 保存退出 (Conflict-safe: never overwrite newer task saved in TaskEditorActivity)
+        val saveExitBtn = makeItem(SidebarIconType.SAVE_EXIT, "保存退出") {
             onStopRequest()
             val cur = currentTask
             if (cur != null) {
@@ -703,16 +705,38 @@ class OverlayController(
             dismissAll()
         }
 
+        val foldDivider = View(service).apply {
+            setBackgroundColor(0x26FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(
+                btnW - UiKit.dp(service, 14),
+                UiKit.dp(service, 1).coerceAtLeast(1)
+            ).apply {
+                topMargin = UiKit.dp(service, if (compactLandscape) 3 else 5)
+                bottomMargin = UiKit.dp(service, if (compactLandscape) 2 else 3)
+            }
+        }
+
         middleBox.addView(addBtn)
         middleBox.addView(delBtn)
         middleBox.addView(settingsBtn)
         middleBox.addView(recordBtn)
         middleBox.addView(toggleHideBtn)
         middleBox.addView(saveExitBtn)
+        middleBox.addView(foldDivider)
 
-        // 8. 折叠 / 展开 (Bottom chevron toggle)
-        val toggleFoldBtn = makeItem(SidebarIconType.FOLD_UP, "折叠") {
-            setPanelCollapsed(!panelCollapsed)
+        // 8. 折叠 / 展开 (Bottom subtle chevron toggle)
+        val toggleFoldBtn = SidebarIconButton(
+            context = service,
+            iconType = SidebarIconType.FOLD_UP,
+            label = "折叠",
+            tileBgColor = Color.TRANSPARENT,
+            iconColor = 0xD4E2E8F0.toInt(),
+            labelColor = 0xC4CBD5E1.toInt()
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(btnW, UiKit.dp(service, if (compactLandscape) 34 else 38)).apply {
+                topMargin = UiKit.dp(service, 1)
+            }
+            makeDraggable(this, rail, lp, onClick = { setPanelCollapsed(!panelCollapsed) })
         }
         foldBtn = toggleFoldBtn
 
@@ -780,8 +804,8 @@ class OverlayController(
                 if (v != null && lp != null) {
                     val (_, sh) = TaskStore.screenSize(service)
                     val compactLandscape = sh < UiKit.dp(service, 460)
-                    val estExpandedH = UiKit.dp(service, if (compactLandscape) 340 else 415) +
-                        if (paused) UiKit.dp(service, 48) else 0
+                    val estExpandedH = UiKit.dp(service, if (compactLandscape) 364 else 446) +
+                        if (paused) UiKit.dp(service, 50) else 0
                     val maxY = (sh - estExpandedH - UiKit.dp(service, 8)).coerceAtLeast(UiKit.dp(service, 8))
                     if (lp.y > maxY) lp.y = maxY
                     safeUpdate(v, lp)

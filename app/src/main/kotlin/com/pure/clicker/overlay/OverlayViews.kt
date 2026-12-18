@@ -6,8 +6,12 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.MotionEvent
@@ -351,11 +355,16 @@ class SidebarIconButton(
 ) : View(context) {
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val glassSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val glassRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = UiKit.dpF(context, 1.1f)
+    }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        strokeWidth = UiKit.dpF(context, 1.8f)
+        strokeWidth = UiKit.dpF(context, 1.65f)
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -365,8 +374,10 @@ class SidebarIconButton(
     }
     private val pressOverlayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = 0x26FFFFFF
+        color = 0x24FFFFFF
     }
+    private val tmpRect = RectF()
+    private val clipPath = Path()
 
     private var morphProgress = if (iconType == SidebarIconType.STOP) 1f else 0f
     private var morphAnimator: ValueAnimator? = null
@@ -434,125 +445,189 @@ class SidebarIconButton(
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
-        val r = UiKit.dpF(context, 10f)
-        if (tileBgColor != Color.TRANSPARENT) {
-            bgPaint.color = tileBgColor
-            canvas.drawRoundRect(0f, 0f, w, h, r, r, bgPaint)
+        if (w <= 0f || h <= 0f) return
+        val u = UiKit.dpF(context, 1f)
+        val isFilledTile = tileBgColor != Color.TRANSPARENT
+        // Concentric inner corner radius (matches outer rail radius - rail padding)
+        val r = when {
+            isFilledTile -> if (w < 51f * u) 12f * u else 14f * u
+            else -> 11f * u
+        }
+
+        if (isFilledTile) {
+            // Liquid Glass 3D squircle preserving exact button color with lush depth + refined specular sheen
+            val topTint = UiKit.blendColor(tileBgColor, Color.WHITE, 0.14f)
+            val botTint = UiKit.blendColor(tileBgColor, Color.BLACK, 0.16f)
+            bgPaint.shader = LinearGradient(0f, 0f, 0f, h, topTint, botTint, Shader.TileMode.CLAMP)
+            tmpRect.set(0f, 0f, w, h)
+            canvas.drawRoundRect(tmpRect, r, r, bgPaint)
+            bgPaint.shader = null
+
+            // Clipped upper liquid-glass specular dome (glossy without chalky washout)
+            canvas.save()
+            clipPath.reset()
+            clipPath.addRoundRect(tmpRect, r, r, Path.Direction.CW)
+            canvas.clipPath(clipPath)
+            glassSheenPaint.shader = RadialGradient(
+                w * 0.5f, -h * 0.18f, w * 0.82f,
+                intArrayOf(0x3EFFFFFF, 0x10FFFFFF, 0x00FFFFFF),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h * 0.54f, glassSheenPaint)
+            canvas.restore()
+
+            // Crisp hairline frosted glass rim (top brighter, bottom softer)
+            glassRimPaint.shader = LinearGradient(
+                0f, 0f, 0f, h,
+                0x60FFFFFF, 0x1CFFFFFF,
+                Shader.TileMode.CLAMP
+            )
+            val inset = glassRimPaint.strokeWidth / 2f
+            canvas.drawRoundRect(inset, inset, w - inset, h - inset, r - inset, r - inset, glassRimPaint)
+            glassRimPaint.shader = null
         }
         if (pressedVisual) {
             canvas.drawRoundRect(0f, 0f, w, h, r, r, pressOverlayPaint)
         }
 
         val cx = w / 2f
-        val cy = h * 0.38f
-        val u = UiKit.dpF(context, 1f)
+        val isFoldToggle = iconType == SidebarIconType.FOLD_UP || iconType == SidebarIconType.UNFOLD_DOWN
+        val cy = when {
+            isFilledTile -> h * 0.35f
+            isFoldToggle -> h * 0.34f
+            else -> h * 0.36f
+        }
         strokePaint.color = iconColor
+        strokePaint.strokeWidth = when (iconType) {
+            SidebarIconType.SETTINGS -> 1.42f * u
+            SidebarIconType.FOLD_UP, SidebarIconType.UNFOLD_DOWN -> 1.55f * u
+            else -> 1.58f * u
+        }
         fillPaint.color = iconColor
         textPaint.color = labelColor
+        textPaint.textSize = when {
+            isFilledTile -> 10.6f * u
+            label.length >= 4 -> 9.2f * u
+            isFoldToggle -> 9.4f * u
+            else -> 9.8f * u
+        }
 
         when (iconType) {
             SidebarIconType.PLAY, SidebarIconType.STOP -> {
-                UiKit.drawPlayPauseMorph(canvas, cx, cy, 7.6f * u, morphProgress, fillPaint)
+                UiKit.drawPlayPauseMorph(canvas, cx, cy, 8.2f * u, morphProgress, fillPaint)
             }
             SidebarIconType.STOP_SQUARE -> {
-                val half = 5.8f * u
+                val half = 5.6f * u
                 canvas.drawRoundRect(
                     cx - half, cy - half, cx + half, cy + half,
-                    2.2f * u, 2.2f * u, fillPaint
+                    2.4f * u, 2.4f * u, fillPaint
                 )
             }
             SidebarIconType.ADD_POINT -> {
-                // Pointer triangle tilted left + plus sign at top-right (matching reference icon)
-                val p = Path().apply {
-                    moveTo(cx - 8f * u, cy - 6f * u)
-                    lineTo(cx + 1f * u, cy - 3.5f * u)
-                    lineTo(cx - 4.5f * u, cy + 7f * u)
-                    close()
-                }
-                canvas.drawPath(p, strokePaint)
-                canvas.drawLine(cx + 2f * u, cy - 2f * u, cx + 9f * u, cy - 2f * u, strokePaint)
-                canvas.drawLine(cx + 5.5f * u, cy - 5.5f * u, cx + 5.5f * u, cy + 1.5f * u, strokePaint)
+                // Apple SF-Symbols plus.circle (⊕)
+                canvas.drawCircle(cx, cy, 7.2f * u, strokePaint)
+                canvas.drawLine(cx - 3.3f * u, cy, cx + 3.3f * u, cy, strokePaint)
+                canvas.drawLine(cx, cy - 3.3f * u, cx, cy + 3.3f * u, strokePaint)
             }
             SidebarIconType.DEL_POINT -> {
-                val p = Path().apply {
-                    moveTo(cx - 8f * u, cy - 6f * u)
-                    lineTo(cx + 1f * u, cy - 3.5f * u)
-                    lineTo(cx - 4.5f * u, cy + 7f * u)
-                    close()
-                }
-                canvas.drawPath(p, strokePaint)
-                canvas.drawLine(cx + 2f * u, cy - 2f * u, cx + 9f * u, cy - 2f * u, strokePaint)
+                // Apple SF-Symbols minus.circle (⊖)
+                canvas.drawCircle(cx, cy, 7.2f * u, strokePaint)
+                canvas.drawLine(cx - 3.3f * u, cy, cx + 3.3f * u, cy, strokePaint)
             }
             SidebarIconType.SETTINGS -> {
-                // Hexagon nut + center circle
-                val r = 8.2f * u
-                val hex = Path()
-                for (i in 0 until 6) {
-                    val ang = Math.toRadians((60 * i - 30).toDouble())
-                    val px = (cx + r * cos(ang)).toFloat()
-                    val py = (cy + r * sin(ang)).toFloat()
-                    if (i == 0) hex.moveTo(px, py) else hex.lineTo(px, py)
+                // Apple SF-Symbols 8-tooth gearshape
+                val innerR = 2.8f * u
+                val baseR = 5.4f * u
+                val tipR = 7.4f * u
+                val gear = Path()
+                val steps = 16
+                for (i in 0 until steps) {
+                    val ang = Math.toRadians(i * (360.0 / steps) - 90.0)
+                    val rad = if (i % 2 == 0) tipR else baseR
+                    val px = (cx + rad * cos(ang)).toFloat()
+                    val py = (cy + rad * sin(ang)).toFloat()
+                    if (i == 0) gear.moveTo(px, py) else gear.lineTo(px, py)
                 }
-                hex.close()
-                canvas.drawPath(hex, strokePaint)
-                canvas.drawCircle(cx, cy, 3f * u, strokePaint)
+                gear.close()
+                canvas.drawPath(gear, strokePaint)
+                canvas.drawCircle(cx, cy, innerR, strokePaint)
             }
             SidebarIconType.RECORD -> {
-                // Rounded camcorder body + small right lens/play triangle
+                // Apple SF-Symbols sleek rounded video camera with centered play glyph
                 canvas.drawRoundRect(
-                    cx - 9f * u, cy - 6f * u, cx + 4.5f * u, cy + 6f * u,
-                    2.5f * u, 2.5f * u, strokePaint
+                    cx - 7.8f * u, cy - 4.8f * u, cx + 3.6f * u, cy + 4.8f * u,
+                    2.6f * u, 2.6f * u, strokePaint
                 )
                 val lens = Path().apply {
-                    moveTo(cx + 5f * u, cy - 2.5f * u)
-                    lineTo(cx + 9.5f * u, cy - 5f * u)
-                    lineTo(cx + 9.5f * u, cy + 5f * u)
-                    lineTo(cx + 5f * u, cy + 2.5f * u)
+                    moveTo(cx + 4.0f * u, cy - 2.0f * u)
+                    lineTo(cx + 7.8f * u, cy - 4.1f * u)
+                    lineTo(cx + 7.8f * u, cy + 4.1f * u)
+                    lineTo(cx + 4.0f * u, cy + 2.0f * u)
                     close()
                 }
                 canvas.drawPath(lens, strokePaint)
                 val tri = Path().apply {
-                    moveTo(cx - 4f * u, cy - 2.8f * u)
-                    lineTo(cx + 1f * u, cy)
-                    lineTo(cx - 4f * u, cy + 2.8f * u)
+                    moveTo(cx - 3.4f * u, cy - 2.2f * u)
+                    lineTo(cx + 0.6f * u, cy)
+                    lineTo(cx - 3.4f * u, cy + 2.2f * u)
                     close()
                 }
                 canvas.drawPath(tri, fillPaint)
             }
             SidebarIconType.HIDE_TARGETS -> {
-                canvas.drawCircle(cx, cy, 7.5f * u, strokePaint)
-                canvas.drawCircle(cx, cy, 3.5f * u, strokePaint)
-                canvas.drawLine(cx - 8f * u, cy - 8f * u, cx + 8f * u, cy + 8f * u, strokePaint)
+                // Apple SF-Symbols eye.slash (almond eye + pupil + clean diagonal slash)
+                val eye = Path().apply {
+                    moveTo(cx - 8.2f * u, cy)
+                    quadTo(cx, cy - 6.8f * u, cx + 8.2f * u, cy)
+                    quadTo(cx, cy + 6.8f * u, cx - 8.2f * u, cy)
+                }
+                canvas.drawPath(eye, strokePaint)
+                canvas.drawCircle(cx, cy, 2.5f * u, strokePaint)
+                canvas.drawLine(cx - 6.8f * u, cy - 6.4f * u, cx + 6.8f * u, cy + 6.4f * u, strokePaint)
             }
             SidebarIconType.SHOW_TARGETS -> {
-                canvas.drawCircle(cx, cy, 7.5f * u, strokePaint)
-                canvas.drawCircle(cx, cy, 3.5f * u, strokePaint)
-                canvas.drawCircle(cx, cy, 1.4f * u, fillPaint)
+                // Apple SF-Symbols open eye
+                val eye = Path().apply {
+                    moveTo(cx - 8.2f * u, cy)
+                    quadTo(cx, cy - 6.8f * u, cx + 8.2f * u, cy)
+                    quadTo(cx, cy + 6.8f * u, cx - 8.2f * u, cy)
+                }
+                canvas.drawPath(eye, strokePaint)
+                canvas.drawCircle(cx, cy, 2.7f * u, strokePaint)
+                canvas.drawCircle(cx, cy, 1.1f * u, fillPaint)
             }
             SidebarIconType.SAVE_EXIT -> {
-                // Power icon: open circle + top vertical stem
-                val oval = android.graphics.RectF(cx - 7.5f * u, cy - 6.5f * u, cx + 7.5f * u, cy + 8.5f * u)
-                canvas.drawArc(oval, -52f, 284f, false, strokePaint)
-                canvas.drawLine(cx, cy - 9f * u, cx, cy - 1.5f * u, strokePaint)
+                // Apple SF-Symbols power
+                tmpRect.set(cx - 6.6f * u, cy - 5.6f * u, cx + 6.6f * u, cy + 7.6f * u)
+                canvas.drawArc(tmpRect, -50f, 280f, false, strokePaint)
+                canvas.drawLine(cx, cy - 8.0f * u, cx, cy - 1.2f * u, strokePaint)
             }
             SidebarIconType.FOLD_UP -> {
+                // Quiet minimalist Apple chevron.up
                 val p = Path().apply {
-                    moveTo(cx - 7f * u, cy + 3f * u)
-                    lineTo(cx, cy - 4f * u)
-                    lineTo(cx + 7f * u, cy + 3f * u)
+                    moveTo(cx - 4.6f * u, cy + 2.2f * u)
+                    lineTo(cx, cy - 2.4f * u)
+                    lineTo(cx + 4.6f * u, cy + 2.2f * u)
                 }
                 canvas.drawPath(p, strokePaint)
             }
             SidebarIconType.UNFOLD_DOWN -> {
+                // Quiet minimalist Apple chevron.down
                 val p = Path().apply {
-                    moveTo(cx - 7f * u, cy - 3f * u)
-                    lineTo(cx, cy + 4f * u)
-                    lineTo(cx + 7f * u, cy - 3f * u)
+                    moveTo(cx - 4.6f * u, cy - 2.2f * u)
+                    lineTo(cx, cy + 2.4f * u)
+                    lineTo(cx + 4.6f * u, cy - 2.2f * u)
                 }
                 canvas.drawPath(p, strokePaint)
             }
         }
 
-        canvas.drawText(label, cx, h - 5.5f * u, textPaint)
+        val textBaselineY = when {
+            isFilledTile -> h - 8.6f * u
+            isFoldToggle -> h - 5.2f * u
+            else -> h - 5.0f * u
+        }
+        canvas.drawText(label, cx, textBaselineY, textPaint)
     }
 }
