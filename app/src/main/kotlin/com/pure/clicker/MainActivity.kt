@@ -89,6 +89,8 @@ class MainActivity : Activity() {
     private var undoHideRunnable: Runnable? = null
 
     private var autoPromptDialog: AlertDialog? = null
+    private var activeModalDialog: AlertDialog? = null
+    private var overlayHiddenByDialog = false
     private var hasAutoPromptedThisSession = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingAutoPromptRunnable: Runnable? = null
@@ -923,7 +925,7 @@ class MainActivity : Activity() {
                 })
                 btnRow.addView(pill("删", 0xFFFFECEB.toInt(), UiKit.IOS_RED, isLast = true) {
                     val runningNote = if (isRunningThis || isPausedThis) "\n（该方案当前正在运行/暂停中，删除将自动停止并关闭浮窗）" else ""
-                    AlertDialog.Builder(this)
+                    val confirmDlg = AlertDialog.Builder(this)
                         .setTitle("确认删除方案")
                         .setMessage("确定要删除「${task.name}」（${task.actions.size} 个动作）吗？删除后也可通过底部撤销条恢复。$runningNote")
                         .setPositiveButton("确认删除") { _, _ ->
@@ -939,7 +941,8 @@ class MainActivity : Activity() {
                             showUndoBar(backup)
                         }
                         .setNegativeButton("取消", null)
-                        .show()
+                        .create()
+                    showDialogWithOverlayHidden(confirmDlg)
                 })
 
                 card.addView(topRow)
@@ -1106,6 +1109,12 @@ class MainActivity : Activity() {
         }
         refreshActivePlanCard()
         if (activeTab == 1) renderPlansList()
+        if (activeModalDialog?.isShowing == true && !overlayHiddenByDialog) {
+            val svc = ClickerAccessibilityService.instance
+            if (svc != null && svc.isOverlayShowing && !svc.isTaskRunning && !svc.isTaskPaused) {
+                overlayHiddenByDialog = svc.setOverlayTemporarilyHidden(true)
+            }
+        }
         if (expectShizukuAutoEnable) {
             syncAccessibilityState(allowAutoDialog = false)
             pendingAutoPromptRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -1124,6 +1133,10 @@ class MainActivity : Activity() {
     override fun onPause() {
         pendingAutoPromptRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingAutoPromptRunnable = null
+        if (overlayHiddenByDialog) {
+            overlayHiddenByDialog = false
+            ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+        }
         ClickerAccessibilityService.removeStateListener(serviceListener)
         super.onPause()
     }
@@ -1135,6 +1148,12 @@ class MainActivity : Activity() {
         undoHideRunnable = null
         autoPromptDialog?.dismiss()
         autoPromptDialog = null
+        activeModalDialog?.let { runCatching { if (it.isShowing) it.dismiss() } }
+        activeModalDialog = null
+        if (overlayHiddenByDialog) {
+            overlayHiddenByDialog = false
+            ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+        }
         super.onDestroy()
     }
 
@@ -1405,7 +1424,7 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("关闭", null)
             .create()
-        dialog.show()
+        showDialogWithOverlayHidden(dialog)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val parsed = InputBounds.parseClampedLong(etSec.text.toString(), 3L, 86400L, 10L)
             if (parsed.invalid || parsed.overflowed) {
@@ -1449,7 +1468,7 @@ class MainActivity : Activity() {
             .setNeutralButton("粘贴剪贴板", null)
             .setNegativeButton("取消", null)
             .create()
-        dlg.show()
+        showDialogWithOverlayHidden(dlg)
         dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
@@ -1478,6 +1497,22 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "JSON 格式无效：${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun showDialogWithOverlayHidden(dialog: AlertDialog) {
+        activeModalDialog?.takeIf { it.isShowing }?.dismiss()
+        activeModalDialog = dialog
+        val svc = ClickerAccessibilityService.instance
+        overlayHiddenByDialog = svc != null && svc.isOverlayShowing && !svc.isTaskRunning && !svc.isTaskPaused &&
+            svc.setOverlayTemporarilyHidden(true)
+        dialog.setOnDismissListener {
+            if (activeModalDialog === dialog) activeModalDialog = null
+            if (overlayHiddenByDialog) {
+                overlayHiddenByDialog = false
+                ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+            }
+        }
+        dialog.show()
     }
 
     /**

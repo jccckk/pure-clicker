@@ -55,6 +55,7 @@ class ClickTestCanvasView(
     private var downRawX = 0f
     private var downRawY = 0f
     private var maxPointerCountInGesture = 1
+    private var trackingGesture = false
     private val gestureStartPoints = mutableListOf<Point2D>()
     private var lastStats = TouchStats()
 
@@ -152,6 +153,11 @@ class ClickTestCanvasView(
         val now = System.currentTimeMillis()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (event.x < 0f || event.x > width || event.y < 0f || event.y > height) {
+                    trackingGesture = false
+                    return false
+                }
+                trackingGesture = true
                 prevDownTime = lastDownTime
                 lastDownTime = now
                 downLocalX = event.x
@@ -164,6 +170,7 @@ class ClickTestCanvasView(
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!trackingGesture) return false
                 if (event.pointerCount > maxPointerCountInGesture) {
                     maxPointerCountInGesture = event.pointerCount
                 }
@@ -171,7 +178,21 @@ class ClickTestCanvasView(
                 gestureStartPoints.add(Point2D(event.getX(pIdx), event.getY(pIdx)))
                 return true
             }
+            MotionEvent.ACTION_CANCEL -> {
+                trackingGesture = false
+                gestureStartPoints.clear()
+                return true
+            }
             MotionEvent.ACTION_UP -> {
+                if (!trackingGesture) return true
+                trackingGesture = false
+                val edgeTolerance = UiKit.dpF(context, 24f)
+                if (event.x < -edgeTolerance || event.x > width + edgeTolerance ||
+                    event.y < -edgeTolerance || event.y > height + edgeTolerance
+                ) {
+                    gestureStartPoints.clear()
+                    return true
+                }
                 val pressDur = (now - lastDownTime).coerceAtLeast(1L)
                 val interval = if (prevDownTime > 0L) (lastDownTime - prevDownTime).coerceAtLeast(0L) else 0L
                 val dist = hypot((event.x - downLocalX).toDouble(), (event.y - downLocalY).toDouble())

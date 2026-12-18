@@ -47,8 +47,8 @@ android {
     applicationId = "com.pure.clicker"
     minSdk = 24
     targetSdk = 35
-    versionCode = 31
-    versionName = "1.0.30"
+    versionCode = 32
+    versionName = "1.0.31"
     buildConfigField("String", "BUILD_GIT_SHA", "\"$buildGitSha\"")
     buildConfigField("String", "BUILD_TIME", "\"$buildTimestamp\"")
   }
@@ -61,7 +61,7 @@ android {
         keyAlias = ksProps.getProperty("keyAlias")
         keyPassword = ksProps.getProperty("keyPassword")
       }
-      enableV1Signing = true
+      enableV1Signing = false
       enableV2Signing = true
       enableV3Signing = true
     }
@@ -71,6 +71,9 @@ android {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
+      vcsInfo {
+        include = false
+      }
       signingConfig = if (ksPropsFile.exists()) {
         signingConfigs.getByName("release")
       } else {
@@ -93,6 +96,11 @@ android {
     buildConfig = true
     resValues = false
     shaders = false
+  }
+
+  dependenciesInfo {
+    includeInApk = false
+    includeInBundle = false
   }
 
   packaging {

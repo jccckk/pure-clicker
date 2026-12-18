@@ -280,7 +280,7 @@ class OverlayController(
     }
 
     fun previewMarkerSize(sizeDp: Int) {
-        if (controlBarView == null || running) return
+        if (controlBarView == null || running || paused) return
         val clamped = sizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP)
         if (clamped != appliedMarkerSizeDp) {
             resizePointMarkersInPlace(clamped)
@@ -669,8 +669,13 @@ class OverlayController(
     fun setMarkersRunningMode(isRunning: Boolean, autoCollapse: Boolean) {
         running = isRunning
         if (controlBarView == null) return
-        val touchable = !isRunning
-        val alphaVal = if (isRunning) 0.35f else 1.0f
+        val locked = isRunning || paused
+        val touchable = !locked
+        val alphaVal = when {
+            isRunning -> 0.35f
+            paused -> 0.55f
+            else -> 1.0f
+        }
         for (m in markers) {
             m.params.flags = if (touchable) {
                 (m.params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv())
@@ -690,14 +695,11 @@ class OverlayController(
                 collapsedByRun = true
                 setPanelCollapsed(true)
             }
-        } else if (!isRunning) {
+        } else if (!isRunning && !paused) {
             val shouldRestoreExpand = collapsedByRun && panelCollapsed
             collapsedByRun = false
             if (shouldRestoreExpand) {
-                val keepCollapsedInLandscape = isLandscapeScreen() && TaskStore.loadSettings(service).autoCollapseOnLandscape
-                if (!keepCollapsedInLandscape) {
-                    setPanelCollapsed(false)
-                }
+                setPanelCollapsed(false)
             }
         }
         updateControlBarUi()
@@ -764,7 +766,12 @@ class OverlayController(
     }
 
     private fun ensureTouchIndicator() {
-        if (touchIndicatorView != null) return
+        val existing = touchIndicatorView
+        if (existing != null) {
+            if (existing.isAttachedToWindow) return
+            safeRemove(existing)
+            touchIndicatorView = null
+        }
         val v = TouchIndicatorOverlayView(service).apply { visibility = View.GONE }
         val lp = baseScreenParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -776,7 +783,12 @@ class OverlayController(
     }
 
     private fun ensureSwipeLinesOverlay() {
-        if (swipeLinesView != null) return
+        val existing = swipeLinesView
+        if (existing != null) {
+            if (existing.isAttachedToWindow) return
+            safeRemove(existing)
+            swipeLinesView = null
+        }
         val v = SwipeLinesOverlayView(service).apply { visibility = View.GONE }
         val lp = baseScreenParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -1941,7 +1953,7 @@ class OverlayController(
                     val wPx = action.areaWidth.roundToInt().coerceIn(UiKit.dp(service, 56), 900)
                     val hPx = action.areaHeight.roundToInt().coerceIn(UiKit.dp(service, 56), 900)
                     val view = AreaTargetView(service, "${stepNum}区域", action.type.colorHex)
-                    val lp = baseScreenParams(wPx, hPx, touchable = !running).apply {
+                    val lp = baseScreenParams(wPx, hPx, touchable = !running && !paused).apply {
                         x = (action.x - wPx / 2f).roundToInt()
                         y = (action.y - hPx / 2f).roundToInt()
                     }
@@ -2045,7 +2057,7 @@ class OverlayController(
     ) {
         val (cx0, cy0) = getPos()
         val view = TargetPointView(service, label, color, sizePx)
-        val lp = baseScreenParams(sizePx, sizePx, touchable = !running).apply {
+        val lp = baseScreenParams(sizePx, sizePx, touchable = !running && !paused).apply {
             x = (cx0 - sizePx / 2f).roundToInt()
             y = (cy0 - sizePx / 2f).roundToInt()
         }
@@ -2609,7 +2621,10 @@ class OverlayController(
         panelCollapsed = false
         collapsedByRun = false
         markersVisible = true
-        swipeLinesView?.visibility = View.GONE
+        swipeLinesView?.let { safeRemove(it) }
+        swipeLinesView = null
+        touchIndicatorView?.let { safeRemove(it) }
+        touchIndicatorView = null
     }
 
     fun startRecording(deferCapture: Boolean = false, onComplete: (ClickTask) -> Unit) {

@@ -48,6 +48,7 @@ class TestActivity : Activity() {
     private lateinit var capsulePlayIcon: AppleIconView
 
     private var latestCanvasCount = 0
+    private var wasEngineActive = false
     private var pendingOverlayTaskId: String? = null
     private var pendingAutoStartAfterOrient: Boolean = false
     private var trialOverlayConsumed: Boolean = false
@@ -325,6 +326,8 @@ class TestActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        val svc = ClickerAccessibilityService.instance
+        wasEngineActive = svc?.isTaskRunning == true || svc?.isTaskPaused == true
         ClickerAccessibilityService.addStateListener(serviceListener)
         refreshLiveStatus()
     }
@@ -625,6 +628,15 @@ class TestActivity : Activity() {
 
     private fun refreshLiveStatus() {
         val svc = ClickerAccessibilityService.instance
+        val nowRunning = svc?.isTaskRunning == true
+        val nowPaused = svc?.isTaskPaused == true
+        val nowActive = nowRunning || nowPaused
+        if (!wasEngineActive && nowRunning && latestCanvasCount > 0 && ::canvasView.isInitialized) {
+            wasEngineActive = true
+            canvasView.resetStats()
+            return
+        }
+        wasEngineActive = nowActive
         val activeTask = (if (svc?.isOverlayShowing == true) svc.currentOverlayTask else null)
             ?: TaskStore.getActiveTask(this)
         val (sw, sh) = TaskStore.screenSize(this)

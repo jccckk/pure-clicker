@@ -627,6 +627,15 @@ class GestureEngine(
          * Returns a clear Chinese error message identifying the offending step, or null if all steps are valid.
          */
         fun validateTaskBounds(task: ClickTask, screenW: Int, screenH: Int): String? {
+            val hasCoordinateStep = task.actions.any { it.type.needsMarker }
+            if (hasCoordinateStep && task.refWidth > 0 && task.refHeight > 0 &&
+                task.refWidth != task.refHeight && screenW != screenH &&
+                (task.refWidth > task.refHeight) != (screenW > screenH)
+            ) {
+                val curOrient = if (screenW > screenH) "横屏" else "竖屏"
+                val refOrient = if (task.refWidth > task.refHeight) "横屏" else "竖屏"
+                return "当前为${curOrient}（${screenW}×${screenH}），但方案「${task.name}」为${refOrient}基准（${task.refWidth}×${task.refHeight}），请先旋转屏幕，或在「编辑方案 → 试运行」中自动切屏测试"
+            }
             task.actions.forEachIndexed { idx, action ->
                 val err = validateActionBounds(action, idx + 1, screenW, screenH, task)
                 if (err != null) return err

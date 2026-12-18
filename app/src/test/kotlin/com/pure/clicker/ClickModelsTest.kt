@@ -475,4 +475,32 @@ class ClickModelsTest {
         assertEquals(800f, inBounds.x, 0.01f)
         assertEquals(450f, inBounds.y, 0.01f)
     }
+
+    @Test
+    fun validateTaskBoundsRejectsCrossOrientationEvenWhenCoordsFitNumerically() {
+        val landscapeScheme = ClickTask(
+            name = "横屏方案",
+            refWidth = 1600,
+            refHeight = 900,
+            actions = mutableListOf(
+                ClickAction(type = ActionType.SINGLE_CLICK, x = 500f, y = 400f),
+                ClickAction(type = ActionType.SWIPE, x = 800f, y = 650f, endX = 800f, endY = 430f)
+            )
+        )
+        // Allowed in matching landscape orientation
+        assertNull(GestureEngine.validateTaskBounds(landscapeScheme, 1600, 900))
+        // Blocked in portrait even though x <= 900 and y <= 1600
+        val err = GestureEngine.validateTaskBounds(landscapeScheme, 900, 1600)
+        assertNotNull(err)
+        assertTrue(err!!.contains("横屏基准") && err.contains("竖屏"))
+
+        // Global-only tasks (no coordinate markers) remain allowed across orientations
+        val globalOnly = ClickTask(
+            name = "仅返回",
+            refWidth = 1600,
+            refHeight = 900,
+            actions = mutableListOf(ClickAction(type = ActionType.GLOBAL_BACK))
+        )
+        assertNull(GestureEngine.validateTaskBounds(globalOnly, 900, 1600))
+    }
 }
