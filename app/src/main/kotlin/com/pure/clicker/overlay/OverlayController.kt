@@ -148,6 +148,7 @@ class OverlayController(
     }
 
     private var currentTask: ClickTask? = null
+    private var sessionQuickIntervalMs: Long? = null
     private var isUnsavedDraft: Boolean = false
     private var startedAsBlankDraft: Boolean = false
     private var pendingExternalTask: ClickTask? = null
@@ -549,6 +550,9 @@ class OverlayController(
         dismissRecorder()
         val sameInstance = currentTask === task
         val sameTaskId = currentTask?.id == task.id
+        if (!sameTaskId) {
+            sessionQuickIntervalMs = null
+        }
         if (startInRunningMode) {
             running = true
             paused = false
@@ -588,6 +592,7 @@ class OverlayController(
     fun syncTaskFromExternal(updated: ClickTask) {
         if (controlBarView == null || currentTask?.id != updated.id) return
         currentTask = updated.deepCopy()
+        sessionQuickIntervalMs = null
         pendingExternalTask = null
         if (!running && !paused) {
             rebuildMarkers()
@@ -735,6 +740,7 @@ class OverlayController(
         touchIndicatorView?.let { safeRemove(it) }
         touchIndicatorView = null
         currentTask = null
+        sessionQuickIntervalMs = null
         isUnsavedDraft = false
         startedAsBlankDraft = false
         pendingExternalTask = null
@@ -1434,6 +1440,7 @@ class OverlayController(
                 TaskStore.upsertTask(service, savedCopy)
                 TaskStore.setActiveTaskId(service, savedCopy.id)
                 currentTask = savedCopy
+                sessionQuickIntervalMs = null
                 isUnsavedDraft = false
                 startedAsBlankDraft = false
                 pendingExternalTask = null
@@ -1478,6 +1485,7 @@ class OverlayController(
                 (selected.refWidth > selected.refHeight) != (sw > sh)
             TaskStore.setActiveTaskId(service, prepared.id)
             currentTask = prepared
+            sessionQuickIntervalMs = null
             isUnsavedDraft = false
             startedAsBlankDraft = false
             pendingExternalTask = null
@@ -1614,6 +1622,7 @@ class OverlayController(
                 )
                 // Do NOT persist blank draft until the user adds at least 1 key
                 currentTask = blank
+                sessionQuickIntervalMs = null
                 isUnsavedDraft = true
                 startedAsBlankDraft = true
                 pendingExternalTask = null
@@ -1641,20 +1650,21 @@ class OverlayController(
         }
 
         val currentIntervals = task.actions.map { it.intervalMs }.distinct()
-        val initialIntervalMs = if (currentIntervals.size == 1) currentIntervals.first() else settings.defaultClickIntervalMs
+        val initialIntervalMs = sessionQuickIntervalMs
+            ?: if (currentIntervals.size == 1) currentIntervals.first() else settings.defaultClickIntervalMs
         val initialIntervalText = initialIntervalMs.toString()
 
-        // 1. 循环轮数 (0=无限)
+        // 1. 循环轮数 (0=无限) — exclusively modifies current scheme's loopCount
         val (rLoop, etLoop) = UiKit.makeNumberInputRow(
             ctx,
             if (isLandscape) "循环轮数 (0=无限)" else "方案循环轮数 (0=无限)",
             task.loopCount.toString(),
             compact = isLandscape
         )
-        // 2. 点击间隔 (ms) + one-tap speed preset chips
+        // 2. 点击间隔 (ms) — exclusively modifies current scheme's steps (never overwrites main Settings defaults)
         val (rInt, etInt) = UiKit.makeNumberInputRow(
             ctx,
-            if (isLandscape) "点击间隔 (ms)" else "点击间隔 (ms)",
+            "点击间隔 (ms)",
             initialIntervalText,
             compact = isLandscape
         )
@@ -1698,7 +1708,7 @@ class OverlayController(
         })
         updateSpeedChipHighlights()
 
-        // 3. 滑动修改坐标点大小 (real-time preview)
+        // 3. 滑动修改坐标点大小 (pure visual appearance, live preview)
         var selectedMarkerSizeDp = settings.markerSizeDp
         val markerSizeSlider = MarkerSizeControlView(
             context = ctx,
@@ -1720,14 +1730,14 @@ class OverlayController(
         container.addView(quickSpeedRow)
         container.addView(markerSizeSlider)
         container.addView(TextView(ctx).apply {
-            text = "更多防检测、时长与开关请在 App「设置」中修改"
+            text = "仅作用于当前方案（与「编辑方案」同步），不影响其他方案与主设置"
             textSize = 11f
             setTextColor(UiKit.TEXT_SECONDARY)
             setPadding(0, UiKit.dp(ctx, 8), 0, 0)
         })
 
         val dlg = showCompactOverlayDialog(
-            title = "快捷设置",
+            title = "快捷设置 · ${task.name}",
             bodyContent = container,
             positiveLabel = "保存",
             onPositive = {
@@ -1752,27 +1762,48 @@ class OverlayController(
                     return@showCompactOverlayDialog false
                 }
 
-                // Always reload fresh settings right before saving so concurrent SettingsActivity changes aren't clobbered
-                val latestSettings = TaskStore.loadSettings(service)
+                // Loop count & interval belong strictly to the current scheme (never overwrite GlobalSettings defaults)
                 task.loopCount = loopParsed.value
                 val shouldApplyInterval = intervalTouched || etInt.text.toString().trim() != initialIntervalText
-                if (shouldApplyInterval && task.actions.isNotEmpty()) {
+                if (shouldApplyInterval) {
+                    sessionQuickIntervalMs = intParsed.value
                     for (a in task.actions) {
                         a.intervalMs = intParsed.value
                     }
                 }
-                val newSettings = latestSettings.copy(
-                    defaultClickIntervalMs = if (shouldApplyInterval) intParsed.value else latestSettings.defaultClickIntervalMs,
-                    markerSizeDp = selectedMarkerSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP)
-                )
-                TaskStore.saveSettings(service, newSettings)
-                onSettingsUpdated(newSettings)
                 commitOverlayEdit(task)
+
+                // Only persist global visual markerSizeDp when the slider actually changed
+                val latestSettings = TaskStore.loadSettings(service)
+                val clampedSize = selectedMarkerSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP)
+                if (clampedSize != latestSettings.markerSizeDp) {
+                    val newSettings = latestSettings.copy(markerSizeDp = clampedSize)
+                    TaskStore.saveSettings(service, newSettings)
+                    onSettingsUpdated(newSettings)
+                }
+
                 val syncNote = if (shouldApplyInterval && task.actions.isNotEmpty()) {
-                    "（已应用间隔 ${intParsed.value}ms 到当前 ${task.actions.size} 步）"
+                    "（${task.actions.size} 步间隔已更新为 ${intParsed.value}ms）"
                 } else ""
-                Toast.makeText(service, "快捷设置已保存$syncNote", Toast.LENGTH_SHORT).show()
+                Toast.makeText(service, "已更新当前方案$syncNote", Toast.LENGTH_SHORT).show()
                 true
+            },
+            neutralLabel = "编辑方案",
+            neutralBgColor = 0xFF1E3A5F.toInt(),
+            onNeutral = {
+                if (controlBarView == null || isShutDown) return@showCompactOverlayDialog
+                if (isUnsavedDraft && task.actions.isEmpty()) {
+                    Toast.makeText(service, "当前为空白方案，请先添加键位后再进入详细编辑", Toast.LENGTH_SHORT).show()
+                    return@showCompactOverlayDialog
+                }
+                commitOverlayEdit(task)
+                val intent = android.content.Intent(service, com.pure.clicker.TaskEditorActivity::class.java).apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra(com.pure.clicker.TaskEditorActivity.EXTRA_TASK_ID, task.id)
+                }
+                runCatching { service.startActivity(intent) }.onFailure {
+                    Toast.makeText(service, "无法打开编辑方案页面", Toast.LENGTH_SHORT).show()
+                }
             },
             landscapeWidthFraction = 0.56f,
             landscapeMaxWidthDp = 460
@@ -2208,7 +2239,8 @@ class OverlayController(
                 task.refWidth = sw
                 task.refHeight = sh
             }
-            val action = ClickAction.createDefault(type, settings, cx, cy, sw, sh)
+            val effectiveSettings = sessionQuickIntervalMs?.let { settings.copy(defaultClickIntervalMs = it) } ?: settings
+            val action = ClickAction.createDefault(type, effectiveSettings, cx, cy, sw, sh)
             val wasHidden = !markersVisible
             markersVisible = true
             task.actions.add(action)
