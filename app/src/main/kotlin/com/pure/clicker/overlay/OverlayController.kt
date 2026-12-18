@@ -1,6 +1,9 @@
 package com.pure.clicker.overlay
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Context
@@ -25,6 +28,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowManager
 import android.widget.LinearLayout
@@ -158,8 +162,12 @@ class OverlayController(
     private var collapsedByRun = false
 
     private var controlBarView: View? = null
-    private var controlBarRail: LinearLayout? = null
+    private var controlBarRail: CollapsiblePillLayout? = null
     private var controlBarParams: WindowManager.LayoutParams? = null
+    private var collapseAnimator: ValueAnimator? = null
+    private var collapseProgress: Float = 1f
+    private var collapseAnimating: Boolean = false
+    private var pendingExpandPreDraw: ViewTreeObserver.OnPreDrawListener? = null
     private var playStopBtn: SidebarIconButton? = null
     private var stopResetBtn: SidebarIconButton? = null
     private var hideBtn: SidebarIconButton? = null
@@ -406,6 +414,7 @@ class OverlayController(
     private fun applyControlBarLayout(horizontal: Boolean, compactVertical: Boolean, force: Boolean = false) {
         val rail = controlBarRail ?: return
         if (!force && railHorizontalMode == horizontal && railCompactMode == compactVertical) return
+        cancelCollapseAnimation(resetVisuals = true)
         railHorizontalMode = horizontal
         railCompactMode = compactVertical
         val spec = sidebarSpec(horizontal = horizontal, compactVertical = compactVertical)
@@ -417,13 +426,8 @@ class OverlayController(
             box.gravity = if (horizontal) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
         }
 
-        rail.background = UiKit.gradientPillBg(
-            0xF5111B30.toInt(),
-            0xF20A1120.toInt(),
-            UiKit.dpF(service, spec.outerCornerDp),
-            UiKit.dp(service, 1),
-            0x52FFFFFF
-        )
+        rail.background = null
+        rail.setPillCornerRadiusPx(UiKit.dpF(service, spec.outerCornerDp))
         val padPx = UiKit.dp(service, spec.railPadDp)
         rail.setPadding(padPx, padPx, padPx, padPx)
 
@@ -664,6 +668,11 @@ class OverlayController(
                 tColor = Color.WHITE
             )
         }
+        if (prevPaused != paused) {
+            cancelCollapseAnimation(resetVisuals = true)
+            collapseProgress = if (panelCollapsed) 0f else 1f
+            middleToolsContainer?.visibility = if (panelCollapsed) View.GONE else View.VISIBLE
+        }
         stopResetBtn?.visibility = if (isPaused) View.VISIBLE else View.GONE
         if (prevPaused != paused) {
             val v = controlBarView
@@ -718,6 +727,7 @@ class OverlayController(
         dismissActiveDialog()
         dismissRecorder()
         removeMarkers()
+        cancelCollapseAnimation(resetVisuals = false)
         controlBarView?.let { safeRemove(it) }
         controlBarView = null
         controlBarRail = null
@@ -811,10 +821,9 @@ class OverlayController(
         railCompactMode = compactVert
         val spec = sidebarSpec(horizontal = horizontal, compactVertical = compactVert)
 
-        val rail = LinearLayout(ctx).apply {
+        val rail = CollapsiblePillLayout(ctx).apply {
             orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = if (horizontal) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
-            layoutTransition = AppleMotion.createSmoothListLayoutTransition(service)
         }
         controlBarRail = rail
 
@@ -1080,8 +1089,11 @@ class OverlayController(
         val startCollapsed = horizontal && lastAutoCollapseOnLandscape
         if (startCollapsed) {
             panelCollapsed = true
+            collapseProgress = 0f
             middleBox.visibility = View.GONE
             toggleFoldBtn.updateVisual(icon = foldToggleIcon(collapsed = true, horizontal = horizontal), text = "展开")
+        } else {
+            collapseProgress = 1f
         }
 
         rail.scaleX = 0.86f
@@ -1123,58 +1135,223 @@ class OverlayController(
         return true
     }
 
-    private fun setPanelCollapsed(collapsed: Boolean) {
-        panelCollapsed = collapsed
-        val box = middleToolsContainer
-        if (box != null) {
-            box.animate().withEndAction(null).cancel()
-            val collapseDur = AppleMotion.effectiveDuration(service, 150L)
-            val expandDur = AppleMotion.effectiveDuration(service, AppleMotion.DURATION_MICRO_MS)
-            if (collapsed) {
-                if (collapseDur <= 0L) {
-                    box.alpha = 0f
-                    box.visibility = View.GONE
-                    val v = controlBarView
-                    val lp = controlBarParams
-                    if (v != null && lp != null) safeUpdate(v, lp)
-                } else {
-                    box.animate()
-                        .alpha(0f)
-                        .setDuration(collapseDur)
-                        .setInterpolator(AppleMotion.appleCurve())
-                        .withEndAction {
-                            if (!panelCollapsed || controlBarView == null) return@withEndAction
-                            box.visibility = View.GONE
-                            val v = controlBarView
-                            val lp = controlBarParams
-                            if (v != null && lp != null) safeUpdate(v, lp)
-                        }
-                        .start()
-                }
-            } else {
-                box.visibility = View.VISIBLE
-                val v = controlBarView
-                val lp = controlBarParams
-                if (v != null && lp != null) {
-                    // Always re-apply current orientation density & clamp Y so bottom items (折叠) are never clipped
-                    clampControlBarPosition(v, lp, collapsed = false)
-                }
-                if (expandDur <= 0L) {
-                    box.alpha = 1f
-                } else {
-                    box.alpha = 0f
-                    box.animate()
-                        .alpha(1f)
-                        .setDuration(expandDur)
-                        .setInterpolator(AppleMotion.appleCurve())
-                        .start()
-                }
+    private fun cancelCollapseAnimation(resetVisuals: Boolean) {
+        pendingExpandPreDraw?.let { listener ->
+            controlBarRail?.viewTreeObserver?.let { vto ->
+                if (vto.isAlive) vto.removeOnPreDrawListener(listener)
             }
         }
+        pendingExpandPreDraw = null
+        collapseAnimator?.let { anim ->
+            anim.removeAllListeners()
+            anim.cancel()
+        }
+        collapseAnimator = null
+        collapseAnimating = false
+        if (resetVisuals) {
+            resetCollapseTransforms()
+        }
+    }
+
+    private fun resetCollapseTransforms() {
+        controlBarRail?.setAnimatedExtentPx(-1f)
+        middleToolsContainer?.let { box ->
+            box.alpha = 1f
+            box.translationX = 0f
+            box.translationY = 0f
+        }
+        foldBtn?.let { fb ->
+            fb.translationX = 0f
+            fb.translationY = 0f
+        }
+    }
+
+    private fun applyCollapseFrame(progress: Float, fullExtent: Float, delta: Float, horizontal: Boolean) {
+        val p = progress.coerceIn(0f, 1f)
+        collapseProgress = p
+        val rail = controlBarRail ?: return
+        val box = middleToolsContainer ?: return
+        val collapsedExtent = (fullExtent - delta).coerceAtLeast(1f)
+        rail.setAnimatedExtentPx(collapsedExtent + delta * p)
+        val foldOffset = -delta * (1f - p)
+        val contentSlide = -UiKit.dpF(service, 4f) * (1f - p)
+        if (horizontal) {
+            foldBtn?.translationX = foldOffset
+            foldBtn?.translationY = 0f
+            box.translationX = contentSlide
+            box.translationY = 0f
+        } else {
+            foldBtn?.translationY = foldOffset
+            foldBtn?.translationX = 0f
+            box.translationY = contentSlide
+            box.translationX = 0f
+        }
+        box.alpha = ((p - 0.14f) / 0.86f).coerceIn(0f, 1f)
+    }
+
+    private fun startGpuCollapseAnimator(
+        fromProgress: Float,
+        toProgress: Float,
+        fullExtent: Float,
+        delta: Float,
+        horizontal: Boolean,
+        baseDurationMs: Long
+    ) {
+        val distance = abs(toProgress - fromProgress)
+        val durationMs = (baseDurationMs * distance).roundToInt().toLong().coerceIn(75L, baseDurationMs)
+        collapseAnimating = true
+        val anim = ValueAnimator.ofFloat(fromProgress, toProgress).apply {
+            duration = durationMs
+            interpolator = AppleMotion.appleCurve()
+            addUpdateListener { va ->
+                if (controlBarView == null || isShutDown) return@addUpdateListener
+                applyCollapseFrame(va.animatedValue as Float, fullExtent, delta, horizontal)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+                override fun onAnimationEnd(animation: Animator) {
+                    if (collapseAnimator === animation) {
+                        collapseAnimator = null
+                    }
+                    collapseAnimating = false
+                    if (cancelled || controlBarView == null || isShutDown) return
+                    collapseProgress = toProgress
+                    resetCollapseTransforms()
+                    if (toProgress <= 0f && panelCollapsed) {
+                        middleToolsContainer?.visibility = View.GONE
+                        val v = controlBarView
+                        val lp = controlBarParams
+                        if (v != null && lp != null) safeUpdate(v, lp)
+                    }
+                }
+            })
+        }
+        collapseAnimator = anim
+        anim.start()
+    }
+
+    private fun setPanelCollapsed(collapsed: Boolean) {
+        val targetChanged = panelCollapsed != collapsed
+        panelCollapsed = collapsed
         foldBtn?.updateVisual(
             icon = foldToggleIcon(collapsed),
             text = if (collapsed) "展开" else "折叠"
         )
+        val rail = controlBarRail ?: return
+        val box = middleToolsContainer ?: return
+        if (!targetChanged && !collapseAnimating && pendingExpandPreDraw == null) {
+            return
+        }
+
+        // Reduced motion: instant zero-jank switch with single WindowManager update
+        if (AppleMotion.isReducedMotion(service)) {
+            cancelCollapseAnimation(resetVisuals = true)
+            collapseProgress = if (collapsed) 0f else 1f
+            box.visibility = if (collapsed) View.GONE else View.VISIBLE
+            val v = controlBarView
+            val lp = controlBarParams
+            if (v != null && lp != null) {
+                if (collapsed) safeUpdate(v, lp) else clampControlBarPosition(v, lp, collapsed = false)
+            }
+            return
+        }
+
+        val horizontal = railHorizontalMode
+        if (collapsed) {
+            cancelCollapseAnimation(resetVisuals = false)
+            if (box.visibility != View.VISIBLE) {
+                collapseProgress = 0f
+                resetCollapseTransforms()
+                return
+            }
+            val fullExtent = (if (horizontal) rail.width else rail.height).toFloat()
+            val delta = (if (horizontal) box.width else box.height).toFloat()
+            if (fullExtent <= 1f || delta <= 1f) {
+                collapseProgress = 0f
+                resetCollapseTransforms()
+                box.visibility = View.GONE
+                val v = controlBarView
+                val lp = controlBarParams
+                if (v != null && lp != null) safeUpdate(v, lp)
+                return
+            }
+            val startP = collapseProgress.coerceIn(0f, 1f)
+            startGpuCollapseAnimator(
+                fromProgress = startP,
+                toProgress = 0f,
+                fullExtent = fullExtent,
+                delta = delta,
+                horizontal = horizontal,
+                baseDurationMs = 175L
+            )
+        } else {
+            // Expanding: if interrupting an active collapse, box is already VISIBLE — reverse smoothly in-place!
+            if (box.visibility == View.VISIBLE && rail.width > 0 && rail.height > 0) {
+                cancelCollapseAnimation(resetVisuals = false)
+                val fullExtent = (if (horizontal) rail.width else rail.height).toFloat()
+                val delta = (if (horizontal) box.width else box.height).toFloat()
+                if (delta <= 1f) {
+                    collapseProgress = 1f
+                    resetCollapseTransforms()
+                } else {
+                    startGpuCollapseAnimator(
+                        fromProgress = collapseProgress.coerceIn(0f, 1f),
+                        toProgress = 1f,
+                        fullExtent = fullExtent,
+                        delta = delta,
+                        horizontal = horizontal,
+                        baseDurationMs = 195L
+                    )
+                }
+                return
+            }
+
+            // Expanding from settled collapsed state: resize WindowManager ONCE, then GPU-animate on first PreDraw
+            cancelCollapseAnimation(resetVisuals = true)
+            collapseProgress = 0f
+            box.alpha = 0f
+            box.visibility = View.VISIBLE
+            val v = controlBarView
+            val lp = controlBarParams
+            if (v != null && lp != null) {
+                clampControlBarPosition(v, lp, collapsed = false)
+            }
+            val listener = object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (rail.viewTreeObserver.isAlive) {
+                        rail.viewTreeObserver.removeOnPreDrawListener(this)
+                    }
+                    if (pendingExpandPreDraw === this) {
+                        pendingExpandPreDraw = null
+                    }
+                    if (panelCollapsed || controlBarView == null || isShutDown) {
+                        return true
+                    }
+                    val fullExtent = (if (horizontal) rail.width else rail.height).toFloat()
+                    val delta = (if (horizontal) box.width else box.height).toFloat()
+                    if (fullExtent <= 1f || delta <= 1f) {
+                        collapseProgress = 1f
+                        resetCollapseTransforms()
+                        return true
+                    }
+                    applyCollapseFrame(0f, fullExtent, delta, horizontal)
+                    startGpuCollapseAnimator(
+                        fromProgress = 0f,
+                        toProgress = 1f,
+                        fullExtent = fullExtent,
+                        delta = delta,
+                        horizontal = horizontal,
+                        baseDurationMs = 195L
+                    )
+                    return true
+                }
+            }
+            pendingExpandPreDraw = listener
+            rail.viewTreeObserver.addOnPreDrawListener(listener)
+        }
     }
 
     private fun updateControlBarUi() {

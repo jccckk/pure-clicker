@@ -15,6 +15,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
+import android.widget.LinearLayout
 import com.pure.clicker.model.Point2D
 import com.pure.clicker.ui.AppleMotion
 import com.pure.clicker.ui.UiKit
@@ -878,5 +879,104 @@ class SidebarIconButton(
             else -> h - (if (h < 38f * u) 3.6f else 5.4f) * u
         }
         canvas.drawText(label, cx, textBaselineY, textPaint)
+    }
+}
+
+/**
+ * Hardware-accelerated pill container for the floating control bar.
+ *
+ * Animates expand/collapse strictly via GPU-composited pill extent + rounded clip path
+ * without resizing the WindowManager Surface per frame, eliminating SurfaceFlinger
+ * relayoutWindow jank.
+ */
+internal class CollapsiblePillLayout(context: Context) : LinearLayout(context) {
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0x52FFFFFF
+        strokeWidth = UiKit.dpF(context, 1f).coerceAtLeast(1f)
+    }
+    private val pillRect = RectF()
+    private val strokeRect = RectF()
+    private val clipPath = Path()
+
+    private var cornerRadiusPx: Float = UiKit.dpF(context, 18f)
+    private var animatedExtentPx: Float = -1f
+    private var cachedShaderHeight: Int = -1
+
+    init {
+        setWillNotDraw(false)
+        clipChildren = true
+        clipToPadding = false
+    }
+
+    fun setPillCornerRadiusPx(radiusPx: Float) {
+        if (cornerRadiusPx != radiusPx) {
+            cornerRadiusPx = radiusPx
+            invalidate()
+        }
+    }
+
+    /**
+     * During expand/collapse animation pass >= 0f (width in HORIZONTAL mode, height in VERTICAL mode)
+     * to draw and clip the glass pill smoothly; pass < 0f when idle to use full view bounds.
+     */
+    fun setAnimatedExtentPx(extentPx: Float) {
+        if (animatedExtentPx != extentPx) {
+            animatedExtentPx = extentPx
+            invalidate()
+        }
+    }
+
+    private fun currentDrawBounds(): Pair<Float, Float> {
+        val fullW = width.toFloat()
+        val fullH = height.toFloat()
+        if (animatedExtentPx < 0f) return fullW to fullH
+        return if (orientation == HORIZONTAL) {
+            animatedExtentPx.coerceIn(0f, fullW) to fullH
+        } else {
+            fullW to animatedExtentPx.coerceIn(0f, fullH)
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val (drawW, drawH) = currentDrawBounds()
+        if (drawW <= 0f || drawH <= 0f) return
+        val shaderH = height.coerceAtLeast(1)
+        if (cachedShaderHeight != shaderH) {
+            cachedShaderHeight = shaderH
+            fillPaint.shader = LinearGradient(
+                0f, 0f, 0f, shaderH.toFloat(),
+                0xF5111B30.toInt(),
+                0xF20A1120.toInt(),
+                Shader.TileMode.CLAMP
+            )
+        }
+        val r = cornerRadiusPx.coerceAtMost(minOf(drawW, drawH) * 0.5f)
+        pillRect.set(0f, 0f, drawW, drawH)
+        canvas.drawRoundRect(pillRect, r, r, fillPaint)
+
+        val inset = strokePaint.strokeWidth * 0.5f
+        strokeRect.set(inset, inset, (drawW - inset).coerceAtLeast(inset), (drawH - inset).coerceAtLeast(inset))
+        val sr = (r - inset).coerceAtLeast(0f)
+        canvas.drawRoundRect(strokeRect, sr, sr, strokePaint)
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (animatedExtentPx >= 0f) {
+            val (drawW, drawH) = currentDrawBounds()
+            if (drawW <= 0f || drawH <= 0f) return
+            val r = cornerRadiusPx.coerceAtMost(minOf(drawW, drawH) * 0.5f)
+            pillRect.set(0f, 0f, drawW, drawH)
+            clipPath.reset()
+            clipPath.addRoundRect(pillRect, r, r, Path.Direction.CW)
+            val saveCount = canvas.save()
+            canvas.clipPath(clipPath)
+            super.dispatchDraw(canvas)
+            canvas.restoreToCount(saveCount)
+        } else {
+            super.dispatchDraw(canvas)
+        }
     }
 }
