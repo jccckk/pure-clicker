@@ -178,7 +178,7 @@ class TaskEditorActivity : Activity() {
             setPadding(UiKit.dp(this@TaskEditorActivity, 16), pv, UiKit.dp(this@TaskEditorActivity, 14), pv)
         }
         loopRow.addView(TextView(this).apply {
-            text = "循环次数"
+            text = "方案循环轮数"
             textSize = if (isLandscape) 13.5f else 15f
             setTextColor(UiKit.IOS_TEXT_PRIMARY)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -203,11 +203,24 @@ class TaskEditorActivity : Activity() {
             setTextColor(UiKit.IOS_TEXT_SECONDARY)
             setPadding(UiKit.dp(this@TaskEditorActivity, 2), 0, UiKit.dp(this@TaskEditorActivity, 10), 0)
         }
+        val loopPresetViews = mutableListOf<Pair<Int, TextView>>()
         fun refreshLoopUnitLabel() {
             val s = etLoop.text.toString().trim()
-            tvLoopUnit.text = if (s == "0" || s.isEmpty()) "无限" else "次"
+            val v = s.toIntOrNull()
+            tvLoopUnit.text = if (s == "0" || s.isEmpty()) "无限" else "轮"
+            tvLoopUnit.setTextColor(if (s == "0" || s.isEmpty()) UiKit.IOS_BLUE else UiKit.IOS_TEXT_SECONDARY)
+            for ((presetVal, chipTv) in loopPresetViews) {
+                val active = (v == presetVal) || (presetVal == 0 && s.isEmpty())
+                chipTv.setTextColor(if (active) Color.WHITE else UiKit.IOS_TEXT_SECONDARY)
+                chipTv.background = UiKit.roundedBg(
+                    if (active) UiKit.IOS_BLUE else UiKit.IOS_CARD_TINT,
+                    UiKit.dpF(this@TaskEditorActivity, 10f)
+                )
+            }
+            if (::tvStepCount.isInitialized) {
+                updateStepSummaryLabel()
+            }
         }
-        refreshLoopUnitLabel()
         etLoop.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -250,6 +263,40 @@ class TaskEditorActivity : Activity() {
         loopRow.addView(tvLoopUnit)
         loopRow.addView(stepper)
         metaCard.addView(loopRow)
+
+        // Quick 1-tap loop count chips so switching between 无限 (0) and 1 轮 / 3 轮 / 10 轮 is instant & unmistakable
+        val loopChipsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(
+                UiKit.dp(this@TaskEditorActivity, 16),
+                0,
+                UiKit.dp(this@TaskEditorActivity, 14),
+                UiKit.dp(this@TaskEditorActivity, if (isLandscape) 8 else 10)
+            )
+        }
+        listOf(0 to "无限循环 (0)", 1 to "执行 1 轮", 3 to "3 轮", 10 to "10 轮").forEachIndexed { idx, (valInt, label) ->
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(UiKit.dp(this@TaskEditorActivity, 9), UiKit.dp(this@TaskEditorActivity, 5), UiKit.dp(this@TaskEditorActivity, 9), UiKit.dp(this@TaskEditorActivity, 5))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { if (idx > 0) marginStart = UiKit.dp(this@TaskEditorActivity, 6) }
+                UiKit.attachPressBounce(this, pressedScale = 0.92f)
+                setOnClickListener {
+                    etLoop.setText(valInt.toString())
+                    etLoop.setSelection(etLoop.text.length)
+                }
+            }
+            loopPresetViews.add(valInt to chip)
+            loopChipsRow.addView(chip)
+        }
+        metaCard.addView(loopChipsRow)
+        refreshLoopUnitLabel()
 
         // Optional resolution / orientation hint banner inside card
         if (task.refWidth > 0 && task.refHeight > 0 && (task.refWidth != curW || task.refHeight != curH)) {
@@ -548,21 +595,35 @@ class TaskEditorActivity : Activity() {
         return true
     }
 
+    private fun updateStepSummaryLabel() {
+        val stepsCount = task.actions.size
+        val perLoopRuns = task.actions.sumOf { it.repeatCount.coerceAtLeast(1).toLong() }
+        val loopVal = if (::etLoop.isInitialized) {
+            InputBounds.parseClampedInt(etLoop.text.toString(), 0, InputBounds.MAX_LOOP_COUNT, task.loopCount).value
+        } else task.loopCount
+        tvStepCount.text = when {
+            stepsCount == 0 -> "共 0 步"
+            loopVal == 0 -> "共 $stepsCount 步 · 每轮 $perLoopRuns 次 · 无限循环"
+            else -> "共 $stepsCount 步 · 每轮 $perLoopRuns 次 · 共计 ${perLoopRuns * loopVal} 次"
+        }
+        tvStepCount.setTextColor(if (stepsCount > 0 && loopVal == 0) UiKit.IOS_BLUE else UiKit.IOS_TEXT_SECONDARY)
+    }
+
     private fun formatAppleStepSubtitle(action: ClickAction): String = when (action.type) {
-        ActionType.SINGLE_CLICK -> "重复 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms · (${action.x.toInt()}, ${action.y.toInt()})"
-        ActionType.DOUBLE_CLICK -> "双击 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms · (${action.x.toInt()}, ${action.y.toInt()})"
-        ActionType.LONG_PRESS -> "按住 ${action.pressDurationMs} ms · 重复 ${action.repeatCount} 次 · (${action.x.toInt()}, ${action.y.toInt()})"
-        ActionType.AREA_CLICK -> "重复 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms · ${action.areaWidth.toInt()}×${action.areaHeight.toInt()}"
-        ActionType.MULTI_TOUCH -> "${action.multiPoints.size} 指并发 · 重复 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms"
-        ActionType.SWIPE -> "(${action.x.toInt()},${action.y.toInt()}) → (${action.endX.toInt()},${action.endY.toInt()}) · ${action.pressDurationMs} ms"
-        ActionType.GLOBAL_BACK -> "系统返回 · 步前延迟 ${action.delayBeforeMs} ms"
-        ActionType.GLOBAL_HOME -> "返回桌面 · 步前延迟 ${action.delayBeforeMs} ms"
+        ActionType.SINGLE_CLICK -> "每轮 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms · (${action.x.toInt()}, ${action.y.toInt()})"
+        ActionType.DOUBLE_CLICK -> "每轮双击 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms · (${action.x.toInt()}, ${action.y.toInt()})"
+        ActionType.LONG_PRESS -> "按住 ${action.pressDurationMs} ms · 每轮 ${action.repeatCount} 次 · (${action.x.toInt()}, ${action.y.toInt()})"
+        ActionType.AREA_CLICK -> "每轮 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms · ${action.areaWidth.toInt()}×${action.areaHeight.toInt()}"
+        ActionType.MULTI_TOUCH -> "${action.multiPoints.size} 指并发 · 每轮 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms"
+        ActionType.SWIPE -> "(${action.x.toInt()},${action.y.toInt()}) → (${action.endX.toInt()},${action.endY.toInt()}) · ${action.pressDurationMs} ms · 每轮 ${action.repeatCount} 次"
+        ActionType.GLOBAL_BACK -> "系统返回 · 每轮 ${action.repeatCount} 次 · 延迟 ${action.delayBeforeMs} ms"
+        ActionType.GLOBAL_HOME -> "返回桌面 · 每轮 ${action.repeatCount} 次 · 延迟 ${action.delayBeforeMs} ms"
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun renderSteps() {
         stepsContainer.removeAllViews()
-        tvStepCount.text = "共 ${task.actions.size} 步"
+        updateStepSummaryLabel()
         if (task.actions.isEmpty()) {
             stepsContainer.setShowTimeline(false)
             stepsContainer.addView(TextView(this).apply {
@@ -845,7 +906,7 @@ class TaskEditorActivity : Activity() {
             fingerRow.addView(plusBtn)
             card.addView(fingerRow)
         }
-        val etRep = addField("重复次数", action.repeatCount.toString(), first = firstRow)
+        val etRep = addField("本步次数 (单轮, ≥1)", action.repeatCount.toString(), first = firstRow)
         val etInt = addField("间隔时间 (ms)", action.intervalMs.toString(), first = false)
         val etPress = if (action.type.needsMarker) {
             addField("按下/滑动时长 (ms)", action.pressDurationMs.toString(), first = false)
@@ -896,9 +957,14 @@ class TaskEditorActivity : Activity() {
                 action.x = nx
                 action.y = ny
             }
-            val repParsed = InputBounds.parseClampedInt(etRep.text.toString(), 1, InputBounds.MAX_REPEAT_COUNT, action.repeatCount)
+            val repRaw = etRep.text.toString().trim()
+            if (repRaw == "0") {
+                Toast.makeText(this, "单步次数至少为 1；如需「无限循环」，请在上方「方案循环轮数」填 0", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            val repParsed = InputBounds.parseClampedInt(repRaw, 1, InputBounds.MAX_REPEAT_COUNT, action.repeatCount)
             if (repParsed.invalid || repParsed.overflowed) {
-                Toast.makeText(this, "重复次数超出范围（支持 1~${InputBounds.MAX_REPEAT_COUNT}）", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "本步次数超出范围（支持 1~${InputBounds.MAX_REPEAT_COUNT}）", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             val intParsed = InputBounds.parseClampedLong(etInt.text.toString(), InputBounds.MIN_INTERVAL_MS, InputBounds.MAX_INTERVAL_MS, action.intervalMs)

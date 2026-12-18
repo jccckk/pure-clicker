@@ -2253,7 +2253,7 @@ class OverlayController(
         val isLandscape = sw > sh
         val container = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
-        val (rowRepeat, etRepeat) = UiKit.makeNumberInputRow(ctx, "重复次数", action.repeatCount.toString(), compact = isLandscape)
+        val (rowRepeat, etRepeat) = UiKit.makeNumberInputRow(ctx, "本步次数 (单轮)", action.repeatCount.toString(), compact = isLandscape)
         val (rowInterval, etInterval) = UiKit.makeNumberInputRow(ctx, "间隔时间 (ms)", action.intervalMs.toString(), compact = isLandscape)
         val (rowPress, etPress) = UiKit.makeNumberInputRow(ctx, "按下/滑动 (ms)", action.pressDurationMs.toString(), compact = isLandscape)
         val (rowDelay, etDelay) = UiKit.makeNumberInputRow(ctx, "步前延迟 (ms)", action.delayBeforeMs.toString(), compact = isLandscape)
@@ -2341,9 +2341,14 @@ class OverlayController(
             positiveLabel = "保存",
             onPositive = {
                 if (controlBarView == null || isShutDown) return@showCompactOverlayDialog true
-                val repParsed = InputBounds.parseClampedInt(etRepeat.text.toString(), 1, InputBounds.MAX_REPEAT_COUNT, action.repeatCount)
+                val repRaw = etRepeat.text.toString().trim()
+                val repParsed = InputBounds.parseClampedInt(repRaw, 1, InputBounds.MAX_REPEAT_COUNT, action.repeatCount)
+                if (repRaw == "0") {
+                    Toast.makeText(service, "单步次数至少为 1；如需无限循环，请在「设置」里将方案循环次数设为 0", Toast.LENGTH_LONG).show()
+                    return@showCompactOverlayDialog false
+                }
                 if (repParsed.invalid || repParsed.overflowed) {
-                    Toast.makeText(service, "重复次数超出范围（支持 1~${InputBounds.MAX_REPEAT_COUNT}）", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(service, "本步次数超出范围（支持 1~${InputBounds.MAX_REPEAT_COUNT}）", Toast.LENGTH_SHORT).show()
                     return@showCompactOverlayDialog false
                 }
                 val intParsed = InputBounds.parseClampedLong(etInterval.text.toString(), InputBounds.MIN_INTERVAL_MS, InputBounds.MAX_INTERVAL_MS, action.intervalMs)

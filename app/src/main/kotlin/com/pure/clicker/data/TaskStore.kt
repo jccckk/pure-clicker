@@ -89,10 +89,22 @@ object TaskStore {
         saveTasks(context, list)
     }
 
+    fun nextDuplicateName(sourceName: String, existingNames: Set<String>): String {
+        val baseName = sourceName.replace(Regex("""\s*\(副本(\s*\d+)?\)$"""), "").trim().ifEmpty { sourceName }
+        var copyName = "$baseName (副本)"
+        var seq = 2
+        while (copyName in existingNames) {
+            copyName = "$baseName (副本 $seq)"
+            seq++
+        }
+        return copyName
+    }
+
     fun duplicateTask(context: Context, taskId: String): ClickTask? {
         val list = loadTasks(context)
         val src = list.firstOrNull { it.id == taskId } ?: return null
-        val copy = src.deepCopy(newId = true, newName = "${src.name} (副本)")
+        val copyName = nextDuplicateName(src.name, list.map { it.name }.toSet())
+        val copy = src.deepCopy(newId = true, newName = copyName)
         list.add(0, copy)
         saveTasks(context, list)
         return copy
@@ -105,8 +117,18 @@ object TaskStore {
     fun importTaskJson(context: Context, jsonText: String): ClickTask =
         importTaskJsonDetailed(context, jsonText).task
 
+    fun parseImportedTaskJson(jsonText: String): ClickTask {
+        val trimmed = jsonText.trim()
+        if (trimmed.isEmpty()) throw IllegalArgumentException("请输入任务 JSON 内容")
+        val obj = JSONObject(trimmed)
+        if (!obj.has("actions") || obj.optJSONArray("actions") == null) {
+            throw IllegalArgumentException("JSON 缺少有效的 actions 动作列表")
+        }
+        return ClickTask.fromJson(obj)
+    }
+
     fun importTaskJsonDetailed(context: Context, jsonText: String): ImportResult {
-        val parsed = ClickTask.fromJson(JSONObject(jsonText.trim()))
+        val parsed = parseImportedTaskJson(jsonText)
         val (sw, sh) = screenSize(context)
         var imported = parsed.deepCopy(newId = true, newName = parsed.name.ifBlank { "导入任务" })
         var autoScaled = false

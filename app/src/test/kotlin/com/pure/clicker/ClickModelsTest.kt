@@ -373,4 +373,22 @@ class ClickModelsTest {
         assertEquals(TestActivity.TrialOrientation.CURRENT, TestActivity.resolveTrialOrientation(globalOnly, 1080, 2400))
         assertFalse(TestActivity.needsOrientationFlip(TestActivity.TrialOrientation.CURRENT, 1080, 2400))
     }
+
+    @Test
+    fun parseImportedTaskJsonRejectsBlankAndDuplicateNamesNeverStack() {
+        var threwEmpty = false
+        try {
+            com.pure.clicker.data.TaskStore.parseImportedTaskJson("   ")
+        } catch (_: IllegalArgumentException) {
+            threwEmpty = true
+        }
+        assertTrue(threwEmpty)
+
+        val firstCopy = com.pure.clicker.data.TaskStore.nextDuplicateName("连招A", setOf("连招A"))
+        assertEquals("连招A (副本)", firstCopy)
+        val secondCopy = com.pure.clicker.data.TaskStore.nextDuplicateName("连招A (副本)", setOf("连招A", "连招A (副本)"))
+        assertEquals("连招A (副本 2)", secondCopy)
+        val thirdCopy = com.pure.clicker.data.TaskStore.nextDuplicateName("连招A (副本 2)", setOf("连招A", "连招A (副本)", "连招A (副本 2)"))
+        assertEquals("连招A (副本 3)", thirdCopy)
+    }
 }

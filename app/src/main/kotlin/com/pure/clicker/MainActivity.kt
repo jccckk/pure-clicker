@@ -613,14 +613,23 @@ class MainActivity : Activity() {
     }
 
     private fun buildPlansTab(isLandscape: Boolean): View {
+        val (sw, _) = TaskStore.screenSize(this)
+        val columnWidth = if (isLandscape) {
+            (sw * 0.80f).toInt().coerceIn(UiKit.dp(this, 520).coerceAtMost(sw - UiKit.dp(this, 48)), UiKit.dp(this, 760))
+        } else {
+            LinearLayout.LayoutParams.MATCH_PARENT
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             visibility = View.GONE
         }
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(columnWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
             setPadding(0, UiKit.dp(this@MainActivity, if (isLandscape) 2 else 6), 0, UiKit.dp(this@MainActivity, 10))
         }
         val titleCol = LinearLayout(this).apply {
@@ -677,7 +686,7 @@ class MainActivity : Activity() {
         }
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            layoutParams = LinearLayout.LayoutParams(columnWidth, 0, 1f)
             addView(plansListContainer)
         }
 
@@ -689,8 +698,12 @@ class MainActivity : Activity() {
     private fun renderPlansList() {
         if (!::plansListContainer.isInitialized) return
         plansListContainer.removeAllViews()
+        val (sw, sh) = TaskStore.screenSize(this)
+        val isLandscape = sw > sh
         val tasks = TaskStore.loadTasks(this)
-        val activeId = TaskStore.getActiveTask(this)?.id
+        val svc = ClickerAccessibilityService.instance
+        val overlayTaskId = if (svc?.isOverlayShowing == true) svc.currentOverlayTask?.id else null
+        val activeId = overlayTaskId ?: TaskStore.getActiveTask(this)?.id
         val apkSizeKb = runCatching { File(applicationInfo.sourceDir).length() / 1024.0 }.getOrDefault(0.0)
         plansCountSubtitleTv.text = String.format(Locale.US, "共 %d 个方案 · 纯净安装包 %.0f KB", tasks.size, apkSizeKb)
 
@@ -707,13 +720,15 @@ class MainActivity : Activity() {
         } else {
             for (task in tasks) {
                 val isSelected = task.id == activeId
+                val isRunningThis = svc?.isTaskRunning == true && svc.currentOverlayTask?.id == task.id
+                val isPausedThis = svc?.isTaskPaused == true && svc.currentOverlayTask?.id == task.id
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     background = UiKit.roundedBg(
                         UiKit.IOS_CARD,
                         UiKit.dpF(this@MainActivity, 20f),
                         UiKit.dp(this@MainActivity, if (isSelected) 2 else 1),
-                        if (isSelected) UiKit.IOS_BLUE else 0xFFEAEFF6.toInt()
+                        if (isRunningThis) UiKit.IOS_GREEN else if (isSelected) UiKit.IOS_BLUE else 0xFFEAEFF6.toInt()
                     )
                     UiKit.applySoftShadow(this, elevationDp = if (isSelected) 6f else 3f, shadowTint = if (isSelected) 0xFF3B82F6.toInt() else 0xFF94A3B8.toInt())
                     val ph = UiKit.dp(this@MainActivity, 14)
@@ -728,6 +743,9 @@ class MainActivity : Activity() {
                 val topRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
+                    setOnClickListener {
+                        openActivityAnimated(Intent(this@MainActivity, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, task.id))
+                    }
                 }
                 val firstType = task.actions.firstOrNull()?.type ?: ActionType.SINGLE_CLICK
                 val (iconType, iconTint, iconBg) = AppleIconView.forActionType(firstType)
@@ -757,26 +775,60 @@ class MainActivity : Activity() {
                     ellipsize = TextUtils.TruncateAt.END
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
-                if (isSelected) {
+                if (task.refWidth > 0 && task.refHeight > 0 && task.refWidth != task.refHeight) {
+                    val isLandPlan = task.refWidth > task.refHeight
                     titleLine.addView(TextView(this).apply {
-                        text = "当前"
-                        textSize = 11f
+                        text = if (isLandPlan) "横屏" else "竖屏"
+                        textSize = 10.5f
                         typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(UiKit.IOS_BLUE)
-                        background = UiKit.roundedBg(UiKit.IOS_BLUE_LIGHT, UiKit.dpF(this@MainActivity, 99f))
-                        setPadding(UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 2), UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 2))
+                        setTextColor(if (isLandPlan) 0xFF0F766E.toInt() else 0xFF64748B.toInt())
+                        background = UiKit.roundedBg(if (isLandPlan) 0xFFE6FFFA.toInt() else UiKit.IOS_CARD_TINT, UiKit.dpF(this@MainActivity, 99f))
+                        setPadding(UiKit.dp(this@MainActivity, 7), UiKit.dp(this@MainActivity, 2), UiKit.dp(this@MainActivity, 7), UiKit.dp(this@MainActivity, 2))
                         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                            marginStart = UiKit.dp(this@MainActivity, 6)
+                            marginStart = UiKit.dp(this@MainActivity, 5)
                         }
                     })
                 }
-                val loopLabel = if (task.loopCount == 0) "无限循环" else "循环 ${task.loopCount} 次"
+                if (isRunningThis || isPausedThis || isSelected) {
+                    val tagText = when {
+                        isRunningThis -> "运行中"
+                        isPausedThis -> "已暂停"
+                        else -> "当前"
+                    }
+                    val tagFg = when {
+                        isRunningThis -> UiKit.IOS_GREEN
+                        isPausedThis -> UiKit.IOS_ORANGE
+                        else -> UiKit.IOS_BLUE
+                    }
+                    val tagBg = when {
+                        isRunningThis -> 0xFFE7F8EC.toInt()
+                        isPausedThis -> 0xFFFFF4E5.toInt()
+                        else -> UiKit.IOS_BLUE_LIGHT
+                    }
+                    titleLine.addView(TextView(this).apply {
+                        text = tagText
+                        textSize = 11f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(tagFg)
+                        background = UiKit.roundedBg(tagBg, UiKit.dpF(this@MainActivity, 99f))
+                        setPadding(UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 2), UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 2))
+                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                            marginStart = UiKit.dp(this@MainActivity, 5)
+                        }
+                    })
+                }
+                val perLoopClicks = task.actions.sumOf { it.repeatCount.coerceAtLeast(1).toLong() }
+                val loopLabel = when {
+                    task.loopCount == 0 -> "无限循环"
+                    perLoopClicks > 0L -> "循环 ${task.loopCount} 轮（共 ${perLoopClicks * task.loopCount} 次）"
+                    else -> "循环 ${task.loopCount} 轮"
+                }
                 val sched = if (task.scheduledAtMillis > System.currentTimeMillis()) {
                     " · 定时 ${timeFmt.format(Date(task.scheduledAtMillis))}"
                 } else ""
                 textCol.addView(titleLine)
                 textCol.addView(TextView(this).apply {
-                    text = "${task.actions.size} 个动作 · $loopLabel$sched"
+                    text = "${task.actions.size} 步 · $loopLabel$sched"
                     textSize = 12f
                     setTextColor(UiKit.IOS_TEXT_SECONDARY)
                     setPadding(0, UiKit.dp(this@MainActivity, 2), 0, 0)
@@ -789,43 +841,64 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.HORIZONTAL
                     setPadding(0, UiKit.dp(this@MainActivity, 10), 0, 0)
                 }
-                fun pill(label: String, bg: Int, fg: Int, onClick: () -> Unit): TextView = TextView(this).apply {
+                fun pill(label: String, bg: Int, fg: Int, isLast: Boolean = false, onClick: () -> Unit): TextView = TextView(this).apply {
                     text = label
-                    textSize = 12f
+                    textSize = if (isLandscape) 12f else 11.5f
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(fg)
                     gravity = Gravity.CENTER
+                    maxLines = 1
                     background = UiKit.roundedBg(bg, UiKit.dpF(this@MainActivity, 12f))
-                    setPadding(UiKit.dp(this@MainActivity, 10), UiKit.dp(this@MainActivity, 6), UiKit.dp(this@MainActivity, 10), UiKit.dp(this@MainActivity, 6))
-                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        marginEnd = UiKit.dp(this@MainActivity, 6)
+                    val ph = UiKit.dp(this@MainActivity, if (isLandscape) 12 else 4)
+                    setPadding(ph, UiKit.dp(this@MainActivity, 6), ph, UiKit.dp(this@MainActivity, 6))
+                    layoutParams = if (isLandscape) {
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                            if (!isLast) marginEnd = UiKit.dp(this@MainActivity, 8)
+                        }
+                    } else {
+                        // Equal-weight flex in portrait prevents right-edge clipping of 「删」 on 360dp phones
+                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (!isLast) marginEnd = UiKit.dp(this@MainActivity, 5)
+                        }
                     }
                     UiKit.attachPressBounce(this, pressedScale = 0.92f)
                     setOnClickListener { onClick() }
                 }
 
                 btnRow.addView(pill("启用", UiKit.IOS_BLUE, Color.WHITE) {
-                    TaskStore.setActiveTaskId(this, task.id)
-                    refreshActivePlanCard()
-                    renderPlansList()
-                    ensureService { svc ->
-                        if ((svc.isTaskRunning || svc.isTaskPaused) && svc.currentOverlayTask?.id == task.id) {
+                    ensureService { s ->
+                        if (s.isRecording) {
+                            Toast.makeText(this, "当前正在手势录制中，请先完成或取消录制", Toast.LENGTH_SHORT).show()
+                            return@ensureService
+                        }
+                        TaskStore.setActiveTaskId(this, task.id)
+                        if ((s.isTaskRunning || s.isTaskPaused) && s.currentOverlayTask?.id == task.id) {
                             Toast.makeText(this, "「${task.name}」已在运行/暂停中", Toast.LENGTH_SHORT).show()
                         } else {
-                            svc.showTaskOverlay(task)
-                            Toast.makeText(this, "已启用「${task.name}」并启动悬浮窗", Toast.LENGTH_SHORT).show()
+                            val ok = s.showTaskOverlay(task)
+                            Toast.makeText(
+                                this,
+                                if (ok) "已启用「${task.name}」并启动悬浮窗" else "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
+                        refreshActivePlanCard()
+                        renderPlansList()
                     }
                 })
                 btnRow.addView(pill("编辑", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
-                    TaskStore.setActiveTaskId(this, task.id)
                     openActivityAnimated(Intent(this, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, task.id))
                 })
                 btnRow.addView(pill("定时", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
-                    showScheduleDialog(task)
+                    if (task.actions.isEmpty()) {
+                        Toast.makeText(this, "「${task.name}」暂无动作步骤，请先编辑添加动作后再设置定时", Toast.LENGTH_SHORT).show()
+                    } else {
+                        showScheduleDialog(task)
+                    }
                 })
                 btnRow.addView(pill("复制", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
                     TaskStore.duplicateTask(this, task.id)
+                    refreshActivePlanCard()
                     renderPlansList()
                     Toast.makeText(this, "已复制方案", Toast.LENGTH_SHORT).show()
                 })
@@ -835,17 +908,18 @@ class MainActivity : Activity() {
                     cm.setPrimaryClip(ClipData.newPlainText("pure_clicker_task", json))
                     Toast.makeText(this, "方案 JSON 已复制到剪贴板", Toast.LENGTH_SHORT).show()
                 })
-                btnRow.addView(pill("删", 0xFFFFECEB.toInt(), UiKit.IOS_RED) {
+                btnRow.addView(pill("删", 0xFFFFECEB.toInt(), UiKit.IOS_RED, isLast = true) {
+                    val runningNote = if (isRunningThis || isPausedThis) "\n（该方案当前正在运行/暂停中，删除将自动停止并关闭浮窗）" else ""
                     AlertDialog.Builder(this)
                         .setTitle("确认删除方案")
-                        .setMessage("确定要删除「${task.name}」（${task.actions.size} 个动作）吗？删除后也可通过底部撤销条恢复。")
+                        .setMessage("确定要删除「${task.name}」（${task.actions.size} 个动作）吗？删除后也可通过底部撤销条恢复。$runningNote")
                         .setPositiveButton("确认删除") { _, _ ->
                             val backup = task.deepCopy().apply { scheduledAtMillis = 0L }
                             AlarmReceiver.cancelTask(this, task.id)
                             TaskStore.deleteTask(this, task.id)
-                            val svc = ClickerAccessibilityService.instance
-                            if (svc?.currentOverlayTask?.id == task.id) {
-                                svc.hideOverlay()
+                            val activeSvc = ClickerAccessibilityService.instance
+                            if (activeSvc?.currentOverlayTask?.id == task.id) {
+                                activeSvc.hideOverlay()
                             }
                             refreshActivePlanCard()
                             renderPlansList()
@@ -1149,7 +1223,7 @@ class MainActivity : Activity() {
         val overlayTask = if (svc?.isOverlayShowing == true) svc.currentOverlayTask else null
         val task = overlayTask ?: TaskStore.getActiveTask(this)
         if (task != null) {
-            val loopText = if (task.loopCount == 0) "无限循环" else "循环 ${task.loopCount} 次"
+            val loopText = if (task.loopCount == 0) "无限循环" else "循环 ${task.loopCount} 轮"
             activePlanNameTv.text = task.name
             activePlanMetaTv.text = when {
                 svc?.isOverlayUnsavedDraft == true -> "0 个动作 · 空白方案（添加键位后自动保存）"
@@ -1267,19 +1341,10 @@ class MainActivity : Activity() {
         row.background = UiKit.roundedBg(UiKit.IOS_CARD_TINT, UiKit.dpF(this, 12f))
         box.addView(row)
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("定时启动 · ${task.name}")
             .setView(box)
-            .setPositiveButton("设置定时") { _, _ ->
-                val sec = InputBounds.parseClampedLong(etSec.text.toString(), 3L, 86400L, 10L).value
-                val triggerAt = System.currentTimeMillis() + sec * 1000L
-                task.scheduledAtMillis = triggerAt
-                TaskStore.upsertTask(this, task)
-                val usedExact = AlarmReceiver.scheduleTask(this, task.id, triggerAt)
-                if (activeTab == 1) renderPlansList()
-                val msg = if (usedExact) "已设定 ${sec} 秒后精确启动" else "已设定 ${sec} 秒后启动（未授精确闹钟权限，可能略有延迟）"
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            }
+            .setPositiveButton("设置定时", null)
             .setNeutralButton("取消定时") { _, _ ->
                 task.scheduledAtMillis = 0L
                 TaskStore.upsertTask(this, task)
@@ -1288,7 +1353,24 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "已取消定时任务", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("关闭", null)
-            .show()
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val parsed = InputBounds.parseClampedLong(etSec.text.toString(), 3L, 86400L, 10L)
+            if (parsed.invalid || parsed.overflowed) {
+                Toast.makeText(this, "定时秒数超出范围（支持 3~86400 秒）", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val sec = parsed.value
+            val triggerAt = System.currentTimeMillis() + sec * 1000L
+            task.scheduledAtMillis = triggerAt
+            TaskStore.upsertTask(this, task)
+            val usedExact = AlarmReceiver.scheduleTask(this, task.id, triggerAt)
+            if (activeTab == 1) renderPlansList()
+            val msg = if (usedExact) "已设定 ${sec} 秒后精确启动" else "已设定 ${sec} 秒后启动（未授精确闹钟权限，可能略有延迟）"
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            dialog.dismiss()
+        }
     }
 
     private fun showImportDialog() {
@@ -1304,32 +1386,47 @@ class MainActivity : Activity() {
             UiKit.applyInlineImeFlags(this, singleLine = false)
         }
         val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             val p = UiKit.dp(this@MainActivity, 16)
             setPadding(p, p, p, p)
             addView(et, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
-        AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle("导入方案 JSON")
             .setView(box)
-            .setPositiveButton("导入") { _, _ ->
-                try {
-                    val res = TaskStore.importTaskJsonDetailed(this, et.text.toString())
-                    TaskStore.setActiveTaskId(this, res.task.id)
-                    refreshActivePlanCard()
-                    if (activeTab == 1) renderPlansList()
-                    val msg = if (res.autoScaled) {
-                        val (sw, sh) = TaskStore.screenSize(this)
-                        "已导入「${res.task.name}」（已从 ${res.sourceResolution} 按比例适配至 ${sw}×${sh}）"
-                    } else {
-                        "已导入「${res.task.name}」"
-                    }
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                } catch (e: Exception) {
-                    Toast.makeText(this, "JSON 格式无效：${e.message}", Toast.LENGTH_SHORT).show()
-                }
-            }
+            .setPositiveButton("导入", null)
+            .setNeutralButton("粘贴剪贴板", null)
             .setNegativeButton("取消", null)
-            .show()
+            .create()
+        dlg.show()
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            if (clipText.isBlank()) {
+                Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show()
+            } else {
+                et.setText(clipText)
+                et.setSelection(et.text.length)
+            }
+        }
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            try {
+                val res = TaskStore.importTaskJsonDetailed(this, et.text.toString())
+                TaskStore.setActiveTaskId(this, res.task.id)
+                refreshActivePlanCard()
+                if (activeTab == 1) renderPlansList()
+                val msg = if (res.autoScaled) {
+                    val (sw, sh) = TaskStore.screenSize(this)
+                    "已导入「${res.task.name}」（已从 ${res.sourceResolution} 按比例适配至 ${sw}×${sh}）"
+                } else {
+                    "已导入「${res.task.name}」"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                dlg.dismiss()
+            } catch (e: Exception) {
+                Toast.makeText(this, "JSON 格式无效：${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     /**
