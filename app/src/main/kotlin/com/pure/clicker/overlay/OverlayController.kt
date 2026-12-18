@@ -1735,12 +1735,28 @@ class OverlayController(
                     InputBounds.MAX_INTERVAL_MS,
                     settings.defaultClickIntervalMs
                 )
-                val pressParsed = InputBounds.parseClampedLong(etPress.text.toString(), 10L, 60000L, settings.defaultPressDurationMs)
-                val offParsed = InputBounds.parseClampedInt(etOff.text.toString(), 0, 100, settings.randomOffsetPx)
-                val delayParsed = InputBounds.parseClampedInt(etDelay.text.toString(), 0, 1000, settings.randomDelayMs)
+                if (intParsed.invalid || intParsed.overflowed) {
+                    Toast.makeText(service, "点击间隔超出范围（支持 ${InputBounds.MIN_INTERVAL_MS}~${InputBounds.MAX_INTERVAL_MS} ms）", Toast.LENGTH_SHORT).show()
+                    return@showCompactOverlayDialog false
+                }
+                val pressParsed = InputBounds.parseClampedLong(etPress.text.toString(), InputBounds.MIN_PRESS_MS, InputBounds.MAX_PRESS_MS, settings.defaultPressDurationMs)
+                if (pressParsed.invalid || pressParsed.overflowed) {
+                    Toast.makeText(service, "按下时长超出范围（支持 ${InputBounds.MIN_PRESS_MS}~${InputBounds.MAX_PRESS_MS} ms）", Toast.LENGTH_SHORT).show()
+                    return@showCompactOverlayDialog false
+                }
+                val offParsed = InputBounds.parseClampedInt(etOff.text.toString(), InputBounds.MIN_OFFSET_PX, InputBounds.MAX_OFFSET_PX, settings.randomOffsetPx)
+                if (offParsed.invalid || offParsed.overflowed) {
+                    Toast.makeText(service, "随机坐标偏移超出范围（支持 ${InputBounds.MIN_OFFSET_PX}~${InputBounds.MAX_OFFSET_PX} px）", Toast.LENGTH_SHORT).show()
+                    return@showCompactOverlayDialog false
+                }
+                val delayParsed = InputBounds.parseClampedInt(etDelay.text.toString(), InputBounds.MIN_RANDOM_DELAY_MS, InputBounds.MAX_RANDOM_DELAY_MS, settings.randomDelayMs)
+                if (delayParsed.invalid || delayParsed.overflowed) {
+                    Toast.makeText(service, "随机间隔增量超出范围（支持 ${InputBounds.MIN_RANDOM_DELAY_MS}~${InputBounds.MAX_RANDOM_DELAY_MS} ms）", Toast.LENGTH_SHORT).show()
+                    return@showCompactOverlayDialog false
+                }
                 val maxRunParsed = InputBounds.parseClampedInt(etMaxRun.text.toString(), 0, InputBounds.MAX_RUN_SECONDS, settings.maxRunSeconds)
-                if (maxRunParsed.overflowed) {
-                    Toast.makeText(service, "最长运行时间上限为 ${InputBounds.MAX_RUN_SECONDS} 秒（24小时）", Toast.LENGTH_SHORT).show()
+                if (maxRunParsed.invalid || maxRunParsed.overflowed) {
+                    Toast.makeText(service, "最长运行时间超出范围（支持 0~${InputBounds.MAX_RUN_SECONDS} 秒，0=不限）", Toast.LENGTH_SHORT).show()
                     return@showCompactOverlayDialog false
                 }
 

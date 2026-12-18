@@ -14,6 +14,9 @@ import java.util.Locale
 
 object BuildInfo {
 
+    @Volatile
+    private var cachedApkSha256: String? = null
+
     fun buildIdSummary(context: Context): String {
         val apkShaShort = apkSha256(context).take(12)
         return "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${BuildConfig.BUILD_TYPE} · ${BuildConfig.BUILD_GIT_SHA} · $apkShaShort"
@@ -37,19 +40,24 @@ object BuildInfo {
         File(context.applicationInfo.sourceDir).length() / 1024.0
     }.getOrDefault(0.0)
 
-    fun apkSha256(context: Context): String = runCatching {
-        val file = File(context.applicationInfo.sourceDir)
-        val md = MessageDigest.getInstance("SHA-256")
-        FileInputStream(file).use { fis ->
-            val buf = ByteArray(8192)
-            while (true) {
-                val n = fis.read(buf)
-                if (n <= 0) break
-                md.update(buf, 0, n)
+    fun apkSha256(context: Context): String {
+        cachedApkSha256?.let { return it }
+        val computed = runCatching {
+            val file = File(context.applicationInfo.sourceDir)
+            val md = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { fis ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = fis.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
             }
-        }
-        md.digest().joinToString("") { "%02x".format(it) }
-    }.getOrDefault("unknown")
+            md.digest().joinToString("") { "%02x".format(it) }
+        }.getOrDefault("unknown")
+        if (computed != "unknown") cachedApkSha256 = computed
+        return computed
+    }
 
     fun copyBuildInfo(context: Context) {
         val text = fullCopyableReport(context)

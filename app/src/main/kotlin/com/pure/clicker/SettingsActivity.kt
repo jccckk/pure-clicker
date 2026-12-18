@@ -1,10 +1,14 @@
 package com.pure.clicker
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -15,6 +19,8 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import com.pure.clicker.data.TaskStore
 import com.pure.clicker.model.GlobalSettings
 import com.pure.clicker.service.ClickerAccessibilityService
@@ -26,7 +32,6 @@ import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.BuildInfo
 import com.pure.clicker.util.InputBounds
 import rikka.shizuku.Shizuku
-import java.util.concurrent.Executors
 
 class SettingsActivity : Activity() {
 
@@ -50,19 +55,32 @@ class SettingsActivity : Activity() {
     private lateinit var tvShizukuStatus: TextView
     private lateinit var btnShizukuAuth: Button
     private lateinit var btnShizukuGrantA11y: Button
+    private lateinit var randDelayRow: LinearLayout
+    private val presetChips = mutableListOf<Pair<TextView, Long>>()
 
     private var updatingShizukuSwitch = false
     private var pendingGrantA11y = false
-    private val bgExecutor = Executors.newSingleThreadExecutor()
+    private var grantingA11yInFlight = false
+    private var markerSizeDirty = false
+    private var lastSyncedMarkerSizeDp = MarkerSizeControlView.DEFAULT_SIZE_DP
+    private var initialSnapshot = ""
+    private var backCallback: Any? = null
 
     private val overlaySyncListener: () -> Unit = {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            if (::markerSizeControl.isInitialized) {
+            if (::markerSizeControl.isInitialized && !markerSizeDirty) {
                 val latestDp = TaskStore.loadSettings(this).markerSizeDp
-                if (markerSizeControl.currentSizeDp != latestDp) {
-                    markerSizeControl.setSizeDp(latestDp, notify = false)
+                if (latestDp != lastSyncedMarkerSizeDp) {
+                    lastSyncedMarkerSizeDp = latestDp
+                    if (markerSizeControl.currentSizeDp != latestDp) {
+                        markerSizeControl.setSizeDp(latestDp, notify = false)
+                        initialSnapshot = buildCurrentSnapshot()
+                    }
                 }
+            }
+            if (::btnShizukuGrantA11y.isInitialized) {
+                refreshShizukuUi()
             }
         }
     }
@@ -85,8 +103,13 @@ class SettingsActivity : Activity() {
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
                 persistShizukuEnabled(true)
                 setShizukuSwitchQuietly(true)
-                ShizukuManager.bindUserService(this, autoGrantA11y = true)
+                val deferToPendingGrant = pendingGrantA11y
+                ShizukuManager.bindUserService(this, autoGrantA11y = !deferToPendingGrant)
                 Toast.makeText(this, "Shizuku 已授权，正在自动开启无障碍与浮窗...", Toast.LENGTH_SHORT).show()
+                if (deferToPendingGrant && ShizukuManager.isReady()) {
+                    pendingGrantA11y = false
+                    runGrantPermissionsViaShizuku()
+                }
             } else {
                 pendingGrantA11y = false
                 persistShizukuEnabled(false)
@@ -105,6 +128,7 @@ class SettingsActivity : Activity() {
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermListener) }
 
         val settings = TaskStore.loadSettings(this)
+        lastSyncedMarkerSizeDp = settings.markerSizeDp
         val (sw, sh) = TaskStore.screenSize(this)
         val isLandscape = sw > sh
 
@@ -148,7 +172,7 @@ class SettingsActivity : Activity() {
             strokeColor = 0xFFE6ECF5.toInt(),
             elevationDp = 4f
         ) {
-            finish()
+            handleBackRequest()
         }
         val navSpacer = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
@@ -162,10 +186,14 @@ class SettingsActivity : Activity() {
             setPadding(UiKit.dp(this@SettingsActivity, 12), UiKit.dp(this@SettingsActivity, 7), UiKit.dp(this@SettingsActivity, 12), UiKit.dp(this@SettingsActivity, 7))
             UiKit.attachPressBounce(this, pressedScale = 0.92f)
             setOnClickListener {
-                val defaults = GlobalSettings()
+                val keepShizuku = TaskStore.loadSettings(this@SettingsActivity).useShizukuElevation
+                val defaults = GlobalSettings(useShizukuElevation = keepShizuku)
                 bindValues(defaults)
+                markerSizeDirty = defaults.markerSizeDp != lastSyncedMarkerSizeDp
+                updatePresetHighlights()
+                updateRandomDelayRowState()
                 ClickerAccessibilityService.instance?.previewOverlayMarkerSize(defaults.markerSizeDp)
-                Toast.makeText(this@SettingsActivity, "已恢复默认值（点击底部保存生效）", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@SettingsActivity, "已恢复默认参数（保留 Shizuku 设置，点击底部保存生效）", Toast.LENGTH_SHORT).show()
             }
         }
         navRow.addView(backCircle)
@@ -221,7 +249,6 @@ class SettingsActivity : Activity() {
         shizukuCard.addView(UiKit.makeIosDivider(this, insetStartDp = 0))
         val (shizukuSwitchRow, shizukuSwitch) = makeSwitchRow("启用 Shizuku 提权模式", padH = 0)
         swShizuku = shizukuSwitch
-        shizukuSwitchRow.setOnClickListener { swShizuku.toggle() }
         swShizuku.setOnCheckedChangeListener { _, isChecked ->
             if (updatingShizukuSwitch) return@setOnCheckedChangeListener
             if (isChecked) {
@@ -270,6 +297,7 @@ class SettingsActivity : Activity() {
             "20次/秒" to 50L,
             "极速20ms" to 20L
         )
+        presetChips.clear()
         presets.forEachIndexed { idx, (label, ms) ->
             val chip = TextView(this).apply {
                 text = label
@@ -285,9 +313,12 @@ class SettingsActivity : Activity() {
                 UiKit.attachPressBounce(this, pressedScale = 0.92f)
                 setOnClickListener {
                     etInterval.setText(ms.toString())
+                    etInterval.error = null
+                    updatePresetHighlights()
                     Toast.makeText(this@SettingsActivity, "默认间隔已设为 ${ms}ms", Toast.LENGTH_SHORT).show()
                 }
             }
+            presetChips.add(chip to ms)
             presetRow.addView(chip)
         }
         presetCard.addView(presetRow)
@@ -304,7 +335,12 @@ class SettingsActivity : Activity() {
         UiKit.makeIosFormRow(this, if (isLandscape) "默认循环 (0=无限)" else "新建方案默认循环 (0=无限)", "", compact = isLandscape).let { numRows.add(it.first); etLoop = it.second }
         UiKit.makeIosFormRow(this, if (isLandscape) "最长运行 (秒,0=不限)" else "单次最长运行 (秒, 0=不限)", "", compact = isLandscape).let { numRows.add(it.first); etMaxRunSec = it.second }
         UiKit.makeIosFormRow(this, if (isLandscape) "坐标偏移 (±px)" else "随机坐标偏移 (±px)", "", compact = isLandscape).let { numRows.add(it.first); etOffset = it.second }
-        UiKit.makeIosFormRow(this, if (isLandscape) "随机间隔 (0~N ms)" else "随机间隔增量 (0~N ms)", "", compact = isLandscape).let { numRows.add(it.first); etRandDelay = it.second }
+        UiKit.makeIosFormRow(this, if (isLandscape) "随机间隔 (0~N ms)" else "随机间隔增量 (0~N ms)", "", compact = isLandscape).let { numRows.add(it.first); randDelayRow = it.first; etRandDelay = it.second }
+        etInterval.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) { updatePresetHighlights() }
+        })
 
         if (isLandscape) {
             val cols = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -352,6 +388,7 @@ class SettingsActivity : Activity() {
         val toggleCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 0, padV = 2, elevationDp = 4f)
         val toggleRows = mutableListOf<LinearLayout>()
         makeSwitchRow(if (isLandscape) "随机延迟防检测" else "启用随机延迟（防固定频率检测）").let { toggleRows.add(it.first); swRandDelay = it.second }
+        swRandDelay.setOnCheckedChangeListener { _, _ -> updateRandomDelayRowState() }
         makeSwitchRow(if (isLandscape) "显示黄点/滑动轨迹" else "执行时显示点击与滑动轨迹提示").let { toggleRows.add(it.first); swIndicator = it.second }
         makeSwitchRow(if (isLandscape) "运行自动贴边收起" else "运行时悬浮控制条自动折叠").let { toggleRows.add(it.first); swAutoCollapse = it.second }
         makeSwitchRow(if (isLandscape) "横屏自动折叠悬浮窗" else "检测到横屏时自动折叠悬浮窗").let { toggleRows.add(it.first); swAutoCollapseLandscape = it.second }
@@ -401,11 +438,7 @@ class SettingsActivity : Activity() {
             darkMode = false,
             compact = isLandscape
         ) { newDp ->
-            val cur = TaskStore.loadSettings(this)
-            if (cur.markerSizeDp != newDp) {
-                cur.markerSizeDp = newDp
-                TaskStore.saveSettings(this, cur)
-            }
+            markerSizeDirty = true
             ClickerAccessibilityService.instance?.previewOverlayMarkerSize(newDp)
         }
         content.addView(markerSizeControl)
@@ -465,6 +498,7 @@ class SettingsActivity : Activity() {
         root.requestFocus()
 
         bindValues(settings)
+        initialSnapshot = buildCurrentSnapshot()
         if (savedInstanceState != null) {
             savedInstanceState.getString("etInterval")?.let { etInterval.setText(it) }
             savedInstanceState.getString("etPress")?.let { etPress.setText(it) }
@@ -474,37 +508,134 @@ class SettingsActivity : Activity() {
             savedInstanceState.getString("etMaxRunSec")?.let { etMaxRunSec.setText(it) }
             savedInstanceState.getString("etOffset")?.let { etOffset.setText(it) }
             savedInstanceState.getString("etRandDelay")?.let { etRandDelay.setText(it) }
+            if (savedInstanceState.containsKey("swRandDelay")) swRandDelay.isChecked = savedInstanceState.getBoolean("swRandDelay", settings.enableRandomDelay)
+            if (savedInstanceState.containsKey("swIndicator")) swIndicator.isChecked = savedInstanceState.getBoolean("swIndicator", settings.showTouchIndicator)
+            if (savedInstanceState.containsKey("swAutoCollapse")) swAutoCollapse.isChecked = savedInstanceState.getBoolean("swAutoCollapse", settings.autoCollapseOnRun)
+            if (savedInstanceState.containsKey("swAutoCollapseLandscape")) swAutoCollapseLandscape.isChecked = savedInstanceState.getBoolean("swAutoCollapseLandscape", settings.autoCollapseOnLandscape)
+            if (savedInstanceState.containsKey("swVolDownStop")) swVolDownStop.isChecked = savedInstanceState.getBoolean("swVolDownStop", settings.volumeDownLongPressStop)
+            if (savedInstanceState.containsKey("swCountdown")) swCountdown.isChecked = savedInstanceState.getBoolean("swCountdown", settings.countdownBeforeRun)
+            markerSizeDirty = savedInstanceState.getBoolean("markerSizeDirty", false)
             if (savedInstanceState.containsKey("markerSizeDp")) {
-                markerSizeControl.setSizeDp(savedInstanceState.getInt("markerSizeDp", settings.markerSizeDp))
+                val restoredDp = savedInstanceState.getInt("markerSizeDp", settings.markerSizeDp)
+                markerSizeControl.setSizeDp(restoredDp, notify = false)
+                if (markerSizeDirty) {
+                    ClickerAccessibilityService.instance?.previewOverlayMarkerSize(restoredDp)
+                }
             }
+            savedInstanceState.getString("initialSnapshot")?.let { initialSnapshot = it }
         }
+        updatePresetHighlights()
+        updateRandomDelayRowState()
         refreshShizukuUi()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = OnBackInvokedCallback { handleBackRequest() }
+            backCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        handleBackRequest()
+    }
+
+    private fun buildCurrentSnapshot(): String = listOf(
+        etInterval.text.toString().trim(),
+        etPress.text.toString().trim(),
+        etLongPress.text.toString().trim(),
+        etSwipe.text.toString().trim(),
+        etLoop.text.toString().trim(),
+        etMaxRunSec.text.toString().trim(),
+        etOffset.text.toString().trim(),
+        etRandDelay.text.toString().trim(),
+        markerSizeControl.currentSizeDp.toString(),
+        swRandDelay.isChecked.toString(),
+        swIndicator.isChecked.toString(),
+        swAutoCollapse.isChecked.toString(),
+        swAutoCollapseLandscape.isChecked.toString(),
+        swVolDownStop.isChecked.toString(),
+        swCountdown.isChecked.toString()
+    ).joinToString("|")
+
+    private fun hasUnsavedChanges(): Boolean =
+        ::etInterval.isInitialized && buildCurrentSnapshot() != initialSnapshot
+
+    private fun handleBackRequest() {
+        if (!hasUnsavedChanges()) {
+            finish()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("有未保存的设置")
+            .setMessage("当前设置更改尚未保存，直接离开将放弃本次修改。")
+            .setPositiveButton("保存并退出") { _, _ -> saveSettingsAndFinish() }
+            .setNeutralButton("继续编辑", null)
+            .setNegativeButton("放弃改动") { _, _ -> finish() }
+            .show()
+    }
+
+    private fun updatePresetHighlights() {
+        val currentMs = etInterval.text.toString().trim().toLongOrNull()
+        for ((chip, ms) in presetChips) {
+            val active = currentMs == ms
+            chip.background = UiKit.roundedBg(
+                if (active) UiKit.IOS_BLUE else UiKit.IOS_CARD_TINT,
+                UiKit.dpF(this, 12f)
+            )
+            chip.setTextColor(if (active) Color.WHITE else UiKit.IOS_TEXT_PRIMARY)
+        }
+    }
+
+    private fun updateRandomDelayRowState() {
+        if (!::randDelayRow.isInitialized || !::swRandDelay.isInitialized) return
+        val enabled = swRandDelay.isChecked
+        randDelayRow.alpha = if (enabled) 1f else 0.42f
     }
 
     private fun saveSettingsAndFinish() {
-        val loopParsed = InputBounds.parseClampedInt(etLoop.text.toString(), 0, InputBounds.MAX_LOOP_COUNT, 0)
-        if (loopParsed.invalid || loopParsed.overflowed) {
-            etLoop.error = "支持 0~${InputBounds.MAX_LOOP_COUNT}"
-            etLoop.requestFocus()
-            Toast.makeText(this, "默认循环次数超出范围（支持 0~${InputBounds.MAX_LOOP_COUNT}，0 表示无限循环）", Toast.LENGTH_LONG).show()
+        listOf(etInterval, etPress, etLongPress, etSwipe, etLoop, etMaxRunSec, etOffset, etRandDelay).forEach {
+            it.error = null
+        }
+        val validation = validateNumericSettings(
+            intervalRaw = etInterval.text.toString(),
+            pressRaw = etPress.text.toString(),
+            longPressRaw = etLongPress.text.toString(),
+            swipeRaw = etSwipe.text.toString(),
+            loopRaw = etLoop.text.toString(),
+            maxRunSecRaw = etMaxRunSec.text.toString(),
+            offsetRaw = etOffset.text.toString(),
+            randDelayRaw = etRandDelay.text.toString()
+        )
+        if (validation.error != null) {
+            val err = validation.error
+            val targetField = when (err.field) {
+                SettingsField.INTERVAL -> etInterval
+                SettingsField.PRESS -> etPress
+                SettingsField.LONG_PRESS -> etLongPress
+                SettingsField.SWIPE -> etSwipe
+                SettingsField.LOOP -> etLoop
+                SettingsField.MAX_RUN_SEC -> etMaxRunSec
+                SettingsField.OFFSET -> etOffset
+                SettingsField.RANDOM_DELAY -> etRandDelay
+            }
+            targetField.error = err.inlineHint
+            targetField.requestFocus()
+            Toast.makeText(this, err.toastMessage, Toast.LENGTH_LONG).show()
             return
         }
-        val maxRunParsed = InputBounds.parseClampedInt(etMaxRunSec.text.toString(), 0, InputBounds.MAX_RUN_SECONDS, 0)
-        if (maxRunParsed.invalid || maxRunParsed.overflowed) {
-            etMaxRunSec.error = "支持 0~${InputBounds.MAX_RUN_SECONDS}"
-            etMaxRunSec.requestFocus()
-            Toast.makeText(this, "最长运行时长超出范围（支持 0~${InputBounds.MAX_RUN_SECONDS} 秒，0=不限）", Toast.LENGTH_LONG).show()
-            return
-        }
-        val shizukuOn = swShizuku.isChecked && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission()
+        val nums = validation.values!!
+        // Preserve Shizuku preference managed by its dedicated card so saving unrelated settings
+        // never wipes Shizuku when the daemon is temporarily offline (e.g., after reboot).
+        val shizukuOn = TaskStore.loadSettings(this).useShizukuElevation
         val updated = GlobalSettings(
-            defaultClickIntervalMs = InputBounds.parseClampedLong(etInterval.text.toString(), InputBounds.MIN_INTERVAL_MS, InputBounds.MAX_INTERVAL_MS, 100L).value,
-            defaultPressDurationMs = InputBounds.parseClampedLong(etPress.text.toString(), 10L, 60000L, 50L).value,
-            defaultLongPressMs = InputBounds.parseClampedLong(etLongPress.text.toString(), 200L, 60000L, 800L).value,
-            defaultSwipeDurationMs = InputBounds.parseClampedLong(etSwipe.text.toString(), 50L, 10000L, 300L).value,
-            defaultLoopCount = loopParsed.value,
-            randomOffsetPx = InputBounds.parseClampedInt(etOffset.text.toString(), 0, 100, 5).value,
-            randomDelayMs = InputBounds.parseClampedInt(etRandDelay.text.toString(), 0, 1000, 5).value,
+            defaultClickIntervalMs = nums.intervalMs,
+            defaultPressDurationMs = nums.pressMs,
+            defaultLongPressMs = nums.longPressMs,
+            defaultSwipeDurationMs = nums.swipeMs,
+            defaultLoopCount = nums.loopCount,
+            randomOffsetPx = nums.offsetPx,
+            randomDelayMs = nums.randomDelayMs,
             enableRandomDelay = swRandDelay.isChecked,
             showTouchIndicator = swIndicator.isChecked,
             autoCollapseOnRun = swAutoCollapse.isChecked,
@@ -513,11 +644,14 @@ class SettingsActivity : Activity() {
             markerSizeDp = markerSizeControl.currentSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP),
             countdownBeforeRun = swCountdown.isChecked,
             useShizukuElevation = shizukuOn,
-            maxRunSeconds = maxRunParsed.value
+            maxRunSeconds = nums.maxRunSeconds
         )
         TaskStore.saveSettings(this, updated)
+        lastSyncedMarkerSizeDp = updated.markerSizeDp
+        markerSizeDirty = false
+        initialSnapshot = buildCurrentSnapshot()
         ClickerAccessibilityService.instance?.onSettingsUpdated(updated)
-        if (shizukuOn && !ShizukuManager.isReady()) {
+        if (shizukuOn && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission() && !ShizukuManager.isReady()) {
             ShizukuManager.bindUserService(this)
         } else if (!shizukuOn) {
             ShizukuManager.unbindUserService(this)
@@ -536,14 +670,27 @@ class SettingsActivity : Activity() {
         if (::etMaxRunSec.isInitialized) outState.putString("etMaxRunSec", etMaxRunSec.text.toString())
         if (::etOffset.isInitialized) outState.putString("etOffset", etOffset.text.toString())
         if (::etRandDelay.isInitialized) outState.putString("etRandDelay", etRandDelay.text.toString())
+        if (::swRandDelay.isInitialized) outState.putBoolean("swRandDelay", swRandDelay.isChecked)
+        if (::swIndicator.isInitialized) outState.putBoolean("swIndicator", swIndicator.isChecked)
+        if (::swAutoCollapse.isInitialized) outState.putBoolean("swAutoCollapse", swAutoCollapse.isChecked)
+        if (::swAutoCollapseLandscape.isInitialized) outState.putBoolean("swAutoCollapseLandscape", swAutoCollapseLandscape.isChecked)
+        if (::swVolDownStop.isInitialized) outState.putBoolean("swVolDownStop", swVolDownStop.isChecked)
+        if (::swCountdown.isInitialized) outState.putBoolean("swCountdown", swCountdown.isChecked)
         if (::markerSizeControl.isInitialized) outState.putInt("markerSizeDp", markerSizeControl.currentSizeDp)
+        outState.putBoolean("markerSizeDirty", markerSizeDirty)
+        outState.putString("initialSnapshot", initialSnapshot)
     }
 
     override fun onResume() {
         super.onResume()
         ClickerAccessibilityService.addStateListener(overlaySyncListener)
-        if (::markerSizeControl.isInitialized) {
-            markerSizeControl.setSizeDp(TaskStore.loadSettings(this).markerSizeDp, notify = false)
+        if (::markerSizeControl.isInitialized && !markerSizeDirty) {
+            val latestDp = TaskStore.loadSettings(this).markerSizeDp
+            if (latestDp != lastSyncedMarkerSizeDp) {
+                lastSyncedMarkerSizeDp = latestDp
+                markerSizeControl.setSizeDp(latestDp, notify = false)
+                initialSnapshot = buildCurrentSnapshot()
+            }
         }
         refreshShizukuUi()
     }
@@ -554,10 +701,14 @@ class SettingsActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (backCallback as? OnBackInvokedCallback)?.let {
+                runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            }
+        }
         ClickerAccessibilityService.instance?.previewOverlayMarkerSize(TaskStore.loadSettings(this).markerSizeDp)
         ShizukuManager.removeStateListener(shizukuStateListener)
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermListener) }
-        bgExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -648,19 +799,22 @@ class SettingsActivity : Activity() {
     }
 
     private fun runGrantPermissionsViaShizuku() {
+        if (grantingA11yInFlight) return
+        grantingA11yInFlight = true
         btnShizukuGrantA11y.isEnabled = false
-        bgExecutor.execute {
-            val ok = ShizukuManager.grantPermissionsAndEnableA11y(this)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                btnShizukuGrantA11y.isEnabled = true
-                Toast.makeText(
-                    this,
-                    if (ok) "已通过 Shizuku 自动开启无障碍与悬浮窗权限" else "Shizuku 授权失败，请检查 Shizuku 运行状态",
-                    Toast.LENGTH_SHORT
-                ).show()
-                refreshShizukuUi()
-            }
+        btnShizukuGrantA11y.alpha = 0.55f
+        btnShizukuGrantA11y.text = "授权中..."
+        ShizukuManager.autoEnsureAccessibilityIfNeeded(this, force = true) { ok ->
+            if (isFinishing || isDestroyed) return@autoEnsureAccessibilityIfNeeded
+            grantingA11yInFlight = false
+            btnShizukuGrantA11y.isEnabled = true
+            btnShizukuGrantA11y.alpha = 1f
+            Toast.makeText(
+                this,
+                if (ok) "已通过 Shizuku 自动开启无障碍与悬浮窗权限" else "Shizuku 授权失败，请检查 Shizuku 运行状态",
+                Toast.LENGTH_SHORT
+            ).show()
+            refreshShizukuUi()
         }
     }
 
@@ -698,6 +852,12 @@ class SettingsActivity : Activity() {
             ShizukuState.READY -> "已提权运行"
             ShizukuState.AUTHORIZED_BINDING -> "连接 Shizuku 服务"
             else -> "Shizuku 提权授权"
+        }
+        if (!grantingA11yInFlight) {
+            val a11yReady = state == ShizukuState.READY &&
+                ClickerAccessibilityService.instance != null &&
+                ShizukuManager.hasWriteSecureSettings(this)
+            btnShizukuGrantA11y.text = if (a11yReady) "无障碍已就绪" else "提权开启无障碍"
         }
 
         val storedEnabled = TaskStore.loadSettings(this).useShizukuElevation
@@ -752,5 +912,137 @@ class SettingsActivity : Activity() {
         row.addView(tv)
         row.addView(sw)
         return row to sw
+    }
+
+    enum class SettingsField {
+        INTERVAL, PRESS, LONG_PRESS, SWIPE, LOOP, MAX_RUN_SEC, OFFSET, RANDOM_DELAY
+    }
+
+    data class SettingsValidationError(
+        val field: SettingsField,
+        val inlineHint: String,
+        val toastMessage: String
+    )
+
+    data class ValidatedNumericSettings(
+        val intervalMs: Long,
+        val pressMs: Long,
+        val longPressMs: Long,
+        val swipeMs: Long,
+        val loopCount: Int,
+        val maxRunSeconds: Int,
+        val offsetPx: Int,
+        val randomDelayMs: Int
+    )
+
+    data class SettingsValidationResult(
+        val values: ValidatedNumericSettings? = null,
+        val error: SettingsValidationError? = null
+    )
+
+    companion object {
+        fun validateNumericSettings(
+            intervalRaw: String,
+            pressRaw: String,
+            longPressRaw: String,
+            swipeRaw: String,
+            loopRaw: String,
+            maxRunSecRaw: String,
+            offsetRaw: String,
+            randDelayRaw: String
+        ): SettingsValidationResult {
+            val interval = InputBounds.parseClampedLong(intervalRaw, InputBounds.MIN_INTERVAL_MS, InputBounds.MAX_INTERVAL_MS, 100L)
+            if (interval.invalid || interval.overflowed) {
+                return SettingsValidationResult(
+                    error = SettingsValidationError(
+                        SettingsField.INTERVAL,
+                        "支持 ${InputBounds.MIN_INTERVAL_MS}~${InputBounds.MAX_INTERVAL_MS}",
+                        "全局默认间隔超出范围（支持 ${InputBounds.MIN_INTERVAL_MS}~${InputBounds.MAX_INTERVAL_MS} ms）"
+                    )
+                )
+            }
+            val press = InputBounds.parseClampedLong(pressRaw, InputBounds.MIN_PRESS_MS, InputBounds.MAX_PRESS_MS, 50L)
+            if (press.invalid || press.overflowed) {
+                return SettingsValidationResult(
+                    error = SettingsValidationError(
+                        SettingsField.PRESS,
+                        "支持 ${InputBounds.MIN_PRESS_MS}~${InputBounds.MAX_PRESS_MS}",
+                        "全局默认按下时长超出范围（支持 ${InputBounds.MIN_PRESS_MS}~${InputBounds.MAX_PRESS_MS} ms）"
+                    )
+                )
+            }
+            val longPress = InputBounds.parseClampedLong(longPressRaw, InputBounds.MIN_LONG_PRESS_MS, InputBounds.MAX_LONG_PRESS_MS, 800L)
+            if (longPress.invalid || longPress.overflowed) {
+                return SettingsValidationResult(
+                    error = SettingsValidationError(
+                        SettingsField.LONG_PRESS,
+                        "支持 ${InputBounds.MIN_LONG_PRESS_MS}~${InputBounds.MAX_LONG_PRESS_MS}",
+                        "默认长按时长超出范围（支持 ${InputBounds.MIN_LONG_PRESS_MS}~${InputBounds.MAX_LONG_PRESS_MS} ms）"
+                    )
+                )
+            }
+            val swipe = InputBounds.parseClampedLong(swipeRaw, InputBounds.MIN_SWIPE_MS, InputBounds.MAX_SWIPE_MS, 300L)
+            if (swipe.invalid || swipe.overflowed) {
+                return SettingsValidationResult(
+                    error = SettingsValidationError(
+                        SettingsField.SWIPE,
+                        "支持 ${InputBounds.MIN_SWIPE_MS}~${InputBounds.MAX_SWIPE_MS}",
+                        "默认滑动时长超出范围（支持 ${InputBounds.MIN_SWIPE_MS}~${InputBounds.MAX_SWIPE_MS} ms）"
+                    )
+                )
+            }
+            val loop = InputBounds.parseClampedInt(loopRaw, 0, InputBounds.MAX_LOOP_COUNT, 0)
+            if (loop.invalid || loop.overflowed) {
+                return SettingsValidationResult(
+                    error = SettingsValidationError(
+                        SettingsField.LOOP,
+                        "支持 0~${InputBounds.MAX_LOOP_COUNT}",
+                        "默认循环次数超出范围（支持 0~${InputBounds.MAX_LOOP_COUNT}，0 表示无限循环）"
+                    )
+                )
+            }
+            val maxRun = InputBounds.parseClampedInt(maxRunSecRaw, 0, InputBounds.MAX_RUN_SECONDS, 0)
+            if (maxRun.invalid || maxRun.overflowed) {
+                return SettingsValidationResult(
+                    error = SettingsValidationError(
+                        SettingsField.MAX_RUN_SEC,
+                        "支持 0~${InputBounds.MAX_RUN_SECONDS}",
+                        "单次最长运行时长超出范围（支持 0~${InputBounds.MAX_RUN_SECONDS} 秒，0=不限）"
+                    )
+                )
+            }
+            val offset = InputBounds.parseClampedInt(offsetRaw, InputBounds.MIN_OFFSET_PX, InputBounds.MAX_OFFSET_PX, 5)
+            if (offset.invalid || offset.overflowed) {
+                return SettingsValidationResult(
+                    error = SettingsValidationError(
+                        SettingsField.OFFSET,
+                        "支持 ${InputBounds.MIN_OFFSET_PX}~${InputBounds.MAX_OFFSET_PX}",
+                        "随机坐标偏移超出范围（支持 ${InputBounds.MIN_OFFSET_PX}~${InputBounds.MAX_OFFSET_PX} px）"
+                    )
+                )
+            }
+            val randDelay = InputBounds.parseClampedInt(randDelayRaw, InputBounds.MIN_RANDOM_DELAY_MS, InputBounds.MAX_RANDOM_DELAY_MS, 5)
+            if (randDelay.invalid || randDelay.overflowed) {
+                return SettingsValidationResult(
+                    error = SettingsValidationError(
+                        SettingsField.RANDOM_DELAY,
+                        "支持 ${InputBounds.MIN_RANDOM_DELAY_MS}~${InputBounds.MAX_RANDOM_DELAY_MS}",
+                        "随机间隔增量超出范围（支持 ${InputBounds.MIN_RANDOM_DELAY_MS}~${InputBounds.MAX_RANDOM_DELAY_MS} ms）"
+                    )
+                )
+            }
+            return SettingsValidationResult(
+                values = ValidatedNumericSettings(
+                    intervalMs = interval.value,
+                    pressMs = press.value,
+                    longPressMs = longPress.value,
+                    swipeMs = swipe.value,
+                    loopCount = loop.value,
+                    maxRunSeconds = maxRun.value,
+                    offsetPx = offset.value,
+                    randomDelayMs = randDelay.value
+                )
+            )
+        }
     }
 }

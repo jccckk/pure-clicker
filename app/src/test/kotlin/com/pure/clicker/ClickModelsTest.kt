@@ -399,4 +399,61 @@ class ClickModelsTest {
         // 2nd tap (now current task) opens editor
         assertEquals(MainActivity.PlanCardTapAction.OPEN_EDITOR, MainActivity.resolvePlanCardTap(isCurrentlyActive = true))
     }
+
+    @Test
+    fun settingsNumericValidationRejectsOutOfRangeAndBlankFieldsExplicitly() {
+        // Valid default-like values pass cleanly
+        val ok = SettingsActivity.validateNumericSettings(
+            intervalRaw = "100", pressRaw = "50", longPressRaw = "800", swipeRaw = "300",
+            loopRaw = "0", maxRunSecRaw = "0", offsetRaw = "5", randDelayRaw = "5"
+        )
+        assertNull(ok.error)
+        assertNotNull(ok.values)
+        assertEquals(100L, ok.values!!.intervalMs)
+        assertEquals(50L, ok.values!!.pressMs)
+        assertEquals(800L, ok.values!!.longPressMs)
+        assertEquals(300L, ok.values!!.swipeMs)
+
+        // Below-min interval (5 < 10) rejected instead of silently clamped
+        val badInterval = SettingsActivity.validateNumericSettings(
+            intervalRaw = "5", pressRaw = "50", longPressRaw = "800", swipeRaw = "300",
+            loopRaw = "0", maxRunSecRaw = "0", offsetRaw = "5", randDelayRaw = "5"
+        )
+        assertEquals(SettingsActivity.SettingsField.INTERVAL, badInterval.error?.field)
+
+        // Blank press rejected instead of silently falling back
+        val blankPress = SettingsActivity.validateNumericSettings(
+            intervalRaw = "100", pressRaw = " ", longPressRaw = "800", swipeRaw = "300",
+            loopRaw = "0", maxRunSecRaw = "0", offsetRaw = "5", randDelayRaw = "5"
+        )
+        assertEquals(SettingsActivity.SettingsField.PRESS, blankPress.error?.field)
+
+        // Below-min longPress (100 < 200) rejected
+        val badLong = SettingsActivity.validateNumericSettings(
+            intervalRaw = "100", pressRaw = "50", longPressRaw = "100", swipeRaw = "300",
+            loopRaw = "0", maxRunSecRaw = "0", offsetRaw = "5", randDelayRaw = "5"
+        )
+        assertEquals(SettingsActivity.SettingsField.LONG_PRESS, badLong.error?.field)
+
+        // Above-max swipe (20000 > 10000) rejected
+        val badSwipe = SettingsActivity.validateNumericSettings(
+            intervalRaw = "100", pressRaw = "50", longPressRaw = "800", swipeRaw = "20000",
+            loopRaw = "0", maxRunSecRaw = "0", offsetRaw = "5", randDelayRaw = "5"
+        )
+        assertEquals(SettingsActivity.SettingsField.SWIPE, badSwipe.error?.field)
+
+        // Above-max offset (500 > 100) rejected
+        val badOffset = SettingsActivity.validateNumericSettings(
+            intervalRaw = "100", pressRaw = "50", longPressRaw = "800", swipeRaw = "300",
+            loopRaw = "0", maxRunSecRaw = "0", offsetRaw = "500", randDelayRaw = "5"
+        )
+        assertEquals(SettingsActivity.SettingsField.OFFSET, badOffset.error?.field)
+
+        // Above-max random delay (2500 > 1000) rejected
+        val badRandDelay = SettingsActivity.validateNumericSettings(
+            intervalRaw = "100", pressRaw = "50", longPressRaw = "800", swipeRaw = "300",
+            loopRaw = "0", maxRunSecRaw = "0", offsetRaw = "5", randDelayRaw = "2500"
+        )
+        assertEquals(SettingsActivity.SettingsField.RANDOM_DELAY, badRandDelay.error?.field)
+    }
 }

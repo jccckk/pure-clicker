@@ -261,6 +261,12 @@ object UiKit {
         }
         row.addView(tv)
         row.addView(et)
+        row.setOnClickListener {
+            et.requestFocus()
+            et.setSelection(et.text.length)
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.showSoftInput(et, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
         return row to et
     }
 
@@ -529,6 +535,12 @@ object UiKit {
         }
         row.addView(tv)
         row.addView(et)
+        row.setOnClickListener {
+            et.requestFocus()
+            et.setSelection(et.text.length)
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.showSoftInput(et, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
         return row to et
     }
 }
