@@ -133,11 +133,23 @@ class GestureEngine(
         }
         activeTask = taskToRun
         if (updatedSettings != null) settings = updatedSettings
-        if (stepIndex >= taskToRun.actions.size) {
-            stepIndex = 0
-            repeatIndex = 0
-            resumeFirstRepeat = true
+        val normalized = normalizeCursorAtBoundary(
+            currentLoop = currentLoop,
+            stepIndex = stepIndex,
+            repeatIndex = repeatIndex,
+            resumeFirstRepeat = resumeFirstRepeat,
+            actionCount = taskToRun.actions.size,
+            loopCount = taskToRun.loopCount
+        )
+        if (normalized.completedAllLoops) {
+            Log.i(TAG, "Task '${taskToRun.name}' already completed all loops before resume, stopping cleanly")
+            stop()
+            return false
         }
+        currentLoop = normalized.currentLoop
+        stepIndex = normalized.stepIndex
+        repeatIndex = normalized.repeatIndex
+        resumeFirstRepeat = normalized.resumeFirstRepeat
         if (settings.maxRunSeconds > 0 && accumulatedRunMs >= settings.maxRunSeconds * 1000L) {
             stop()
             listener.onError("已达到最长运行时长（${settings.maxRunSeconds} 秒），自动停止")
@@ -230,14 +242,22 @@ class GestureEngine(
         }
         val task = activeTask ?: return
         if (stepIndex >= task.actions.size) {
-            if (task.loopCount > 0 && currentLoop >= task.loopCount) {
+            val normalized = normalizeCursorAtBoundary(
+                currentLoop = currentLoop,
+                stepIndex = stepIndex,
+                repeatIndex = repeatIndex,
+                resumeFirstRepeat = true,
+                actionCount = task.actions.size,
+                loopCount = task.loopCount
+            )
+            if (normalized.completedAllLoops) {
                 stop()
                 return
             }
-            currentLoop++
-            stepIndex = 0
-            repeatIndex = 0
-            resumeFirstRepeat = true
+            currentLoop = normalized.currentLoop
+            stepIndex = normalized.stepIndex
+            repeatIndex = normalized.repeatIndex
+            resumeFirstRepeat = normalized.resumeFirstRepeat
             listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
             handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = true) }, 20L)
             return
@@ -491,9 +511,23 @@ class GestureEngine(
             resumeFirstRepeat = false
             handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = false) }, nextWait)
         } else {
-            repeatIndex = 0
-            stepIndex++
-            resumeFirstRepeat = true
+            val task = activeTask ?: return
+            val nextCursor = normalizeCursorAtBoundary(
+                currentLoop = currentLoop,
+                stepIndex = stepIndex + 1,
+                repeatIndex = 0,
+                resumeFirstRepeat = true,
+                actionCount = task.actions.size,
+                loopCount = task.loopCount
+            )
+            if (nextCursor.completedAllLoops) {
+                stop()
+                return
+            }
+            currentLoop = nextCursor.currentLoop
+            stepIndex = nextCursor.stepIndex
+            repeatIndex = nextCursor.repeatIndex
+            resumeFirstRepeat = nextCursor.resumeFirstRepeat
             listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
             handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = true) }, nextWait)
         }
@@ -508,8 +542,46 @@ class GestureEngine(
         )
     }
 
+    data class ExecutionCursor(
+        val currentLoop: Int,
+        val stepIndex: Int,
+        val repeatIndex: Int,
+        val resumeFirstRepeat: Boolean,
+        val completedAllLoops: Boolean = false
+    )
+
     companion object {
         private const val TAG = "PureClickerEngine"
+
+        /**
+         * Normalizes (currentLoop, stepIndex, repeatIndex) across loop boundaries so pausing at the end
+         * of a loop or after the final loop never resets stepIndex without advancing currentLoop or stopping.
+         */
+        fun normalizeCursorAtBoundary(
+            currentLoop: Int,
+            stepIndex: Int,
+            repeatIndex: Int,
+            resumeFirstRepeat: Boolean,
+            actionCount: Int,
+            loopCount: Int
+        ): ExecutionCursor {
+            if (actionCount <= 0) {
+                return ExecutionCursor(currentLoop, 0, 0, true, completedAllLoops = true)
+            }
+            if (stepIndex < actionCount) {
+                return ExecutionCursor(currentLoop, stepIndex, repeatIndex, resumeFirstRepeat, completedAllLoops = false)
+            }
+            if (loopCount > 0 && currentLoop >= loopCount) {
+                return ExecutionCursor(currentLoop, stepIndex, 0, true, completedAllLoops = true)
+            }
+            return ExecutionCursor(
+                currentLoop = currentLoop + 1,
+                stepIndex = 0,
+                repeatIndex = 0,
+                resumeFirstRepeat = true,
+                completedAllLoops = false
+            )
+        }
 
         fun validateActionBounds(action: ClickAction, stepNum: Int, screenW: Int, screenH: Int, task: ClickTask? = null): String? {
             val maxX = screenW.toFloat()

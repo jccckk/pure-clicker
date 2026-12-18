@@ -320,6 +320,9 @@ class ClickerAccessibilityService : AccessibilityService() {
         } else {
             overlayController.syncTaskTimestamp(effective.updatedAtMillis)
         }
+        keyHandler.removeCallbacks(volDownStopRunnable)
+        volDownStopTriggered = false
+        volDownDownAtMs = 0L
         overlayController.setMarkersRunningMode(true, settings.autoCollapseOnRun)
         if (!engine.start(effective, settings)) {
             overlayController.setMarkersRunningMode(false, false)
@@ -346,6 +349,9 @@ class ClickerAccessibilityService : AccessibilityService() {
                 (it.refWidth > it.refHeight) == (sw > sh)
             ) it.scaledTo(sw, sh) else it
         }
+        keyHandler.removeCallbacks(volDownStopRunnable)
+        volDownStopTriggered = false
+        volDownDownAtMs = 0L
         overlayController.setMarkersRunningMode(true, settings.autoCollapseOnRun)
         if (!engine.resume(effective, settings)) {
             overlayController.setMarkersRunningMode(false, false)

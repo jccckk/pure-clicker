@@ -279,4 +279,51 @@ class ClickModelsTest {
         val portW = OverlayController.computeRecorderBarWidthPx(1080, isLandscape = false, density = 3.0f)
         assertEquals(1080 - 72, portW)
     }
+
+    @Test
+    fun pauseResumeAtLoopBoundaryNeverRepeatsCompletedLoop() {
+        // Scenario 1: 2 steps, 2 loops — end of loop 1 advances to loop 2 step 0 (never replays loop 1)
+        val afterLoop1 = GestureEngine.normalizeCursorAtBoundary(
+            currentLoop = 1, stepIndex = 2, repeatIndex = 0, resumeFirstRepeat = true,
+            actionCount = 2, loopCount = 2
+        )
+        assertFalse(afterLoop1.completedAllLoops)
+        assertEquals(2, afterLoop1.currentLoop)
+        assertEquals(0, afterLoop1.stepIndex)
+        assertEquals(0, afterLoop1.repeatIndex)
+
+        // Scenario 2: 2 steps, 2 loops — end of final loop marks completedAllLoops=true (never replays loop 2)
+        val afterFinalLoop = GestureEngine.normalizeCursorAtBoundary(
+            currentLoop = 2, stepIndex = 2, repeatIndex = 0, resumeFirstRepeat = true,
+            actionCount = 2, loopCount = 2
+        )
+        assertTrue(afterFinalLoop.completedAllLoops)
+
+        // Scenario 3: Mid-loop pause preserves exact step & repeatIndex
+        val midLoop = GestureEngine.normalizeCursorAtBoundary(
+            currentLoop = 1, stepIndex = 0, repeatIndex = 12, resumeFirstRepeat = false,
+            actionCount = 1, loopCount = 1
+        )
+        assertFalse(midLoop.completedAllLoops)
+        assertEquals(1, midLoop.currentLoop)
+        assertEquals(0, midLoop.stepIndex)
+        assertEquals(12, midLoop.repeatIndex)
+        assertFalse(midLoop.resumeFirstRepeat)
+
+        // Scenario 4: User deletes remaining steps while paused on final loop -> stops instead of looping extra time
+        val editedShorterFinal = GestureEngine.normalizeCursorAtBoundary(
+            currentLoop = 2, stepIndex = 1, repeatIndex = 0, resumeFirstRepeat = true,
+            actionCount = 1, loopCount = 2
+        )
+        assertTrue(editedShorterFinal.completedAllLoops)
+
+        // Scenario 5: Infinite loop (loopCount=0) advances cleanly to loop 2 step 0
+        val infNext = GestureEngine.normalizeCursorAtBoundary(
+            currentLoop = 1, stepIndex = 2, repeatIndex = 0, resumeFirstRepeat = true,
+            actionCount = 2, loopCount = 0
+        )
+        assertFalse(infNext.completedAllLoops)
+        assertEquals(2, infNext.currentLoop)
+        assertEquals(0, infNext.stepIndex)
+    }
 }
