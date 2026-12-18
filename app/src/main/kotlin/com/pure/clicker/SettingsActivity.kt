@@ -63,6 +63,7 @@ class SettingsActivity : Activity() {
     private var updatingA11ySwitch = false
     private var pendingGrantA11y = false
     private var grantingA11yInFlight = false
+    private var overlayHiddenByDialog = false
     private data class SettingsSnapshot(
         val interval: String = "",
         val press: String = "",
@@ -507,14 +508,55 @@ class SettingsActivity : Activity() {
         }
         content.addView(markerSizeControl)
 
-        // Section 5: About & Build Fingerprint
+        // Section 5: About, User Guide & Build Fingerprint
         content.addView(sectionHeader("关于与构建信息"))
         val aboutCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 16, padV = 14, elevationDp = 4f)
+
+        val guideRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiKit.dp(this@SettingsActivity, 2), 0, UiKit.dp(this@SettingsActivity, 10))
+            UiKit.attachPressBounce(this, pressedScale = 0.98f)
+            setOnClickListener { showUserGuideDialog() }
+        }
+        val guideTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        guideTextCol.addView(TextView(this).apply {
+            text = "使用说明文档"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_TEXT_PRIMARY)
+        })
+        guideTextCol.addView(TextView(this).apply {
+            text = "权限开启、悬浮窗操作、参数关系与常见问题"
+            textSize = 12f
+            setTextColor(UiKit.IOS_TEXT_SECONDARY)
+            setPadding(0, UiKit.dp(this@SettingsActivity, 2), 0, 0)
+        })
+        val guidePill = TextView(this).apply {
+            text = "查看 ›"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_BLUE)
+            background = UiKit.roundedBg(UiKit.IOS_BLUE_LIGHT, UiKit.dpF(this@SettingsActivity, 99f))
+            setPadding(UiKit.dp(this@SettingsActivity, 12), UiKit.dp(this@SettingsActivity, 5), UiKit.dp(this@SettingsActivity, 12), UiKit.dp(this@SettingsActivity, 5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = UiKit.dp(this@SettingsActivity, 10) }
+        }
+        guideRow.addView(guideTextCol)
+        guideRow.addView(guidePill)
+        aboutCard.addView(guideRow)
+        aboutCard.addView(UiKit.makeIosDivider(this, insetStartDp = 0))
+
         aboutCard.addView(TextView(this).apply {
             text = BuildInfo.buildIdSummary(this@SettingsActivity)
             textSize = 12f
             setTextColor(UiKit.IOS_TEXT_SECONDARY)
-            setPadding(0, 0, 0, UiKit.dp(this@SettingsActivity, 10))
+            setPadding(0, UiKit.dp(this@SettingsActivity, 10), 0, UiKit.dp(this@SettingsActivity, 10))
         })
         val aboutBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun softBtn(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
@@ -640,6 +682,107 @@ class SettingsActivity : Activity() {
             .setNeutralButton("继续编辑", null)
             .setNegativeButton("放弃改动") { _, _ -> finish() }
             .show()
+    }
+
+    private fun showUserGuideDialog() {
+        val sections = listOf(
+            "一、快速上手" to listOf(
+                "1. 在「设置 → 权限与 Shizuku 提权」打开「启用无障碍」；如已安装并启动 Shizuku，直接打开「启用 Shizuku」会自动授权并拉起无障碍。",
+                "2. 返回首页点击中央蓝色按钮「启动浮窗」，切换到目标应用或游戏画面。",
+                "3. 点击悬浮条「添加」放置坐标点（支持单击、双击、长按、滑动、随机区域、多指同步），拖动到目标位置后点绿色「启动」即可运行。"
+            ),
+            "二、悬浮控制条说明" to listOf(
+                "• 启动 / 暂停 / 停止：开始或暂停执行；暂停时会显示红色「停止」按钮用于重置进度。",
+                "• 添加 / 删除：新增动作点；短按「删除」删最后一步，长按「删除」可一键清空当前方案全部动作点。",
+                "• 设置（快捷设置）：弹窗内直接切换方案或新建空白方案，并调整当前方案的循环轮数、点击间隔与坐标点大小，也可一键进入「编辑方案」。",
+                "• 录制：在当前画面直接录制手指点击与滑动轨迹，停止后自动保存为新方案并加载。",
+                "• 隐藏 / 折叠 / 退出：隐藏坐标点、贴边收起控制条、停止任务并关闭悬浮窗。"
+            ),
+            "三、单步编辑与排序" to listOf(
+                "• 停止状态下，直接点击屏幕上的任意坐标点（如 1、2起）即可修改该步的动作类型、延迟、间隔、按下时长、每轮次数或删除该步。",
+                "• 在首页点击当前方案卡片，或在「快捷设置 → 编辑方案」中可查看完整步骤列表，长按右侧手柄可拖动调整执行顺序。"
+            ),
+            "四、「主设置」与「快捷设置」区别" to listOf(
+                "• 主设置（本页面）：配置新建方案与新增步骤的默认参数（默认间隔、按下/长按/滑动时长、随机偏移与随机延迟等），不会覆盖已有方案。",
+                "• 快捷设置（悬浮窗内）：与当前方案的「编辑方案」实时互通，只调整当前方案的循环轮数与各步间隔，不影响其他方案和主设置；坐标点大小滑块全局生效。"
+            ),
+            "五、防检测与紧急停止" to listOf(
+                "• 防检测：开启「随机延迟」并设置「随机坐标偏移（±px）」，每次点击都会在范围内微调时间与落点。",
+                "• 紧急停止：高速连点不方便点暂停时，默认支持长按音量减键（0.5 秒）立即紧急停止，可在设置中开关。"
+            ),
+            "六、隐私与常见问题" to listOf(
+                "• 纯净无广告：零联网权限、零 .so 动态库，仅申请手势派发能力，不读取任何屏幕隐私内容。",
+                "• 点击无反应：确认无障碍已开启且未被系统杀后台；可点击首页右上角「测试」画布实测触发频率与落点。",
+                "• 切应用后无障碍掉线：建议在系统电池优化中将「纯净连点器」设为不受限制，或配合 Shizuku 自动拉起。"
+            )
+        )
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val padH = UiKit.dp(this@SettingsActivity, 18)
+            val padV = UiKit.dp(this@SettingsActivity, 10)
+            setPadding(padH, padV, padH, padV)
+        }
+
+        sections.forEachIndexed { idx, (heading, items) ->
+            val secCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiKit.roundedBg(UiKit.IOS_CARD_TINT, UiKit.dpF(this@SettingsActivity, 14f))
+                val p = UiKit.dp(this@SettingsActivity, 12)
+                setPadding(p, UiKit.dp(this@SettingsActivity, 10), p, UiKit.dp(this@SettingsActivity, 10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx > 0) topMargin = UiKit.dp(this@SettingsActivity, 10)
+                }
+            }
+            secCard.addView(TextView(this).apply {
+                text = heading
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.IOS_BLUE)
+                setPadding(0, 0, 0, UiKit.dp(this@SettingsActivity, 6))
+            })
+            items.forEachIndexed { itemIdx, line ->
+                secCard.addView(TextView(this).apply {
+                    text = line
+                    textSize = 13f
+                    setTextColor(UiKit.IOS_TEXT_PRIMARY)
+                    setLineSpacing(UiKit.dpF(this@SettingsActivity, 3f), 1.0f)
+                    if (itemIdx > 0) {
+                        setPadding(0, UiKit.dp(this@SettingsActivity, 5), 0, 0)
+                    }
+                })
+            }
+            body.addView(secCard)
+        }
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            addView(body)
+        }
+
+        activeDialog?.dismiss()
+        ClickerAccessibilityService.instance?.let { svc ->
+            if (svc.setOverlayTemporarilyHidden(true)) {
+                overlayHiddenByDialog = true
+            }
+        }
+        val dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+            .setTitle("纯净连点器 · 使用说明")
+            .setView(scroll)
+            .setPositiveButton("我知道了", null)
+            .create()
+        dlg.setOnDismissListener {
+            if (activeDialog === dlg) activeDialog = null
+            if (overlayHiddenByDialog) {
+                overlayHiddenByDialog = false
+                ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+            }
+        }
+        activeDialog = dlg
+        dlg.show()
     }
 
     private fun updatePresetHighlights() {
@@ -778,6 +921,10 @@ class SettingsActivity : Activity() {
     override fun onDestroy() {
         runCatching { activeDialog?.dismiss() }
         activeDialog = null
+        if (overlayHiddenByDialog) {
+            overlayHiddenByDialog = false
+            ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (backCallback as? OnBackInvokedCallback)?.let {
                 runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
