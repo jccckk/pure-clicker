@@ -716,7 +716,7 @@ class SettingsActivity : Activity() {
         etMaxRunSec.setText(s.maxRunSeconds.toString())
         etOffset.setText(s.randomOffsetPx.toString())
         etRandDelay.setText(s.randomDelayMs.toString())
-        markerSizeControl.setSizeDp(s.markerSizeDp, notify = true)
+        markerSizeControl.setSizeDp(s.markerSizeDp, notify = false)
         swRandDelay.isChecked = s.enableRandomDelay
         swIndicator.isChecked = s.showTouchIndicator
         swAutoCollapse.isChecked = s.autoCollapseOnRun

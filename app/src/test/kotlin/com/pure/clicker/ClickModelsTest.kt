@@ -252,4 +252,31 @@ class ClickModelsTest {
         OverlayController.adjustMultiTouchFingerCount(action, 1, 1600, 900)
         assertEquals(2, action.multiPoints.size)
     }
+
+    @Test
+    fun expectedCanvasGesturesCountsDoubleClickAndExcludesGlobalKeys() {
+        val task = ClickTask(
+            name = "Mixed",
+            loopCount = 3,
+            actions = mutableListOf(
+                ClickAction(type = ActionType.SINGLE_CLICK, repeatCount = 1),
+                ClickAction(type = ActionType.DOUBLE_CLICK, repeatCount = 2), // 4 touches per loop
+                ClickAction(type = ActionType.GLOBAL_BACK, repeatCount = 1),  // 0 canvas touches
+                ClickAction(type = ActionType.SWIPE, repeatCount = 1)         // 1 touch per loop
+            )
+        )
+        // (1 + 4 + 0 + 1) * 3 = 18
+        assertEquals(18, TestActivity.expectedCanvasGestures(task))
+
+        val inf = task.copy(loopCount = 0)
+        assertEquals(0, TestActivity.expectedCanvasGestures(inf))
+    }
+
+    @Test
+    fun computeRecorderBarWidthPxFitsLandscapeAndPortrait() {
+        val landW = OverlayController.computeRecorderBarWidthPx(1600, isLandscape = true, density = 1.5f)
+        assertTrue("landW=$landW should fit cleanly inside 1600px", landW in 600..900)
+        val portW = OverlayController.computeRecorderBarWidthPx(1080, isLandscape = false, density = 3.0f)
+        assertEquals(1080 - 72, portW)
+    }
 }

@@ -66,6 +66,9 @@ class OverlayController(
     val isShowing: Boolean
         get() = controlBarView != null
 
+    val isRecording: Boolean
+        get() = recorderBar != null || shizukuRecordingActive
+
     val currentOverlayTask: ClickTask?
         get() = currentTask
 
@@ -74,6 +77,13 @@ class OverlayController(
 
     fun isShowingTask(taskId: String): Boolean =
         controlBarView != null && currentTask?.id == taskId
+
+    fun expandIfCollapsed() {
+        if (controlBarView != null && panelCollapsed) {
+            collapsedByRun = false
+            setPanelCollapsed(false)
+        }
+    }
 
     private fun uiContext(): Context {
         cachedWindowContext?.let { return it }
@@ -122,6 +132,7 @@ class OverlayController(
     private var pausedDispatchedCount = 0L
     private var markersVisible = true
     private var panelCollapsed = false
+    private var collapsedByRun = false
 
     private var controlBarView: View? = null
     private var controlBarRail: LinearLayout? = null
@@ -259,14 +270,33 @@ class OverlayController(
     }
 
     private fun handleOrientationCheck(force: Boolean, explicitLandscape: Boolean? = null) {
-        val bar = controlBarView ?: return
-        val lp = controlBarParams ?: return
         val (sw, sh) = TaskStore.screenSize(service)
         val landscape = explicitLandscape ?: isLandscapeScreen()
         val prev = lastObservedLandscape
         val dimFlipped = lastObservedWidth > 0 && lastObservedHeight > 0 &&
             (lastObservedWidth > lastObservedHeight) != (sw > sh)
         val changed = (prev != null && prev != landscape) || dimFlipped
+
+        // Also keep the floating recorder bar cleanly sized and centered if rotation happens while recording
+        val recBar = recorderBar
+        val recLp = recorderBarParams
+        val recMgr = recorderWm
+        if (recBar != null && recLp != null && recMgr != null && (changed || force)) {
+            val newRecW = computeRecorderBarWidthPx(sw, landscape, service.resources.displayMetrics.density)
+            recLp.width = newRecW
+            recLp.x = ((sw - newRecW) / 2).coerceAtLeast(0)
+            recLp.y = UiKit.dp(service, if (landscape) 12 else 42).coerceIn(0, (sh - UiKit.dp(service, 60)).coerceAtLeast(0))
+            runCatching { if (recBar.isAttachedToWindow) recMgr.updateViewLayout(recBar, recLp) }
+        }
+
+        val bar = controlBarView
+        val lp = controlBarParams
+        if (bar == null || lp == null) {
+            lastObservedLandscape = landscape
+            lastObservedWidth = sw
+            lastObservedHeight = sh
+            return
+        }
         lastObservedLandscape = landscape
         lastObservedWidth = sw
         lastObservedHeight = sh
@@ -615,11 +645,18 @@ class OverlayController(
         swipeLinesView?.visibility = if (!isRunning && markersVisible && hasSwipeAction()) View.VISIBLE else View.GONE
         touchIndicatorView?.visibility = if (isRunning && TaskStore.loadSettings(service).showTouchIndicator) View.VISIBLE else View.GONE
         if (isRunning && autoCollapse) {
-            setPanelCollapsed(true)
-        } else if (!isRunning && panelCollapsed) {
-            val keepCollapsedInLandscape = isLandscapeScreen() && TaskStore.loadSettings(service).autoCollapseOnLandscape
-            if (!keepCollapsedInLandscape) {
-                setPanelCollapsed(false)
+            if (!panelCollapsed) {
+                collapsedByRun = true
+                setPanelCollapsed(true)
+            }
+        } else if (!isRunning) {
+            val shouldRestoreExpand = collapsedByRun && panelCollapsed
+            collapsedByRun = false
+            if (shouldRestoreExpand) {
+                val keepCollapsedInLandscape = isLandscapeScreen() && TaskStore.loadSettings(service).autoCollapseOnLandscape
+                if (!keepCollapsedInLandscape) {
+                    setPanelCollapsed(false)
+                }
             }
         }
         updateControlBarUi()
@@ -652,6 +689,7 @@ class OverlayController(
         railCompactMode = false
         railHorizontalMode = false
         panelCollapsed = false
+        collapsedByRun = false
         swipeLinesView?.let { safeRemove(it) }
         swipeLinesView = null
         touchIndicatorView?.let { safeRemove(it) }
@@ -969,7 +1007,10 @@ class OverlayController(
             iconColor = 0xD4E2E8F0.toInt(),
             labelColor = 0xC4CBD5E1.toInt()
         ).apply {
-            makeDraggable(this, rail, lp, onClick = { setPanelCollapsed(!panelCollapsed) })
+            makeDraggable(this, rail, lp, onClick = {
+                collapsedByRun = false
+                setPanelCollapsed(!panelCollapsed)
+            })
         }
         foldBtn = toggleFoldBtn
 
@@ -2393,10 +2434,11 @@ class OverlayController(
         railCompactMode = false
         railHorizontalMode = false
         panelCollapsed = false
+        collapsedByRun = false
         swipeLinesView?.visibility = View.GONE
     }
 
-    fun startRecording(onComplete: (ClickTask) -> Unit) {
+    fun startRecording(deferCapture: Boolean = false, onComplete: (ClickTask) -> Unit) {
         if (isShutDown) return
         val recGen = ++recordingGeneration
         dismissRecorder()
@@ -2414,19 +2456,19 @@ class OverlayController(
                         return@post
                     }
                     if (started) {
-                        attachRecorderUi(shizukuPassThrough = true, onComplete = onComplete)
+                        attachRecorderUi(shizukuPassThrough = true, deferCapture = deferCapture, onComplete = onComplete)
                     } else {
                         Log.w(TAG, "Shizuku getevent recording unavailable, falling back to overlay canvas")
-                        attachRecorderUi(shizukuPassThrough = false, onComplete = onComplete)
+                        attachRecorderUi(shizukuPassThrough = false, deferCapture = deferCapture, onComplete = onComplete)
                     }
                 }
             }
         } else {
-            attachRecorderUi(shizukuPassThrough = false, onComplete = onComplete)
+            attachRecorderUi(shizukuPassThrough = false, deferCapture = deferCapture, onComplete = onComplete)
         }
     }
 
-    private fun attachRecorderUi(shizukuPassThrough: Boolean, onComplete: (ClickTask) -> Unit) {
+    private fun attachRecorderUi(shizukuPassThrough: Boolean, deferCapture: Boolean, onComplete: (ClickTask) -> Unit) {
         val (targetWm, targetType) = pickRecorderOverlayTarget()
         recorderWm = targetWm
         val ctx = if (targetType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
@@ -2437,19 +2479,60 @@ class OverlayController(
         val recordedActions = mutableListOf<ClickAction>()
         val recordedEndTimes = mutableListOf<Long>()
         var captureViewRef: GestureCaptureCanvasView? = null
-        val modeTag = if (shizukuPassThrough) "无感穿透录制" else "触控录制"
-        val idleHint = if (shizukuPassThrough) {
-            "⏺ $modeTag（0 步）· 直接正常操作屏幕"
-        } else {
-            "⏺ $modeTag（0 步）· 在屏幕上点击或滑动"
-        }
+        var capturePaused = deferCapture
+        var pauseStartedWallMs = if (deferCapture) System.currentTimeMillis() else 0L
+        var pauseStartedElapsedMs = if (deferCapture) android.os.SystemClock.elapsedRealtime() else 0L
+        val modeTag = if (shizukuPassThrough) "穿透录制" else "触控录制"
 
+        val statusDot = View(ctx).apply {
+            val sz = UiKit.dp(ctx, 8)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                marginEnd = UiKit.dp(ctx, 7)
+            }
+        }
         val statusTv = TextView(ctx).apply {
-            text = idleHint
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+
+        val bar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val ph = UiKit.dp(ctx, 10)
+            val pv = UiKit.dp(ctx, 7)
+            setPadding(ph, pv, ph, pv)
+        }
+        statusTv.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+
+        lateinit var pauseResumeBtn: TextView
+        lateinit var undoBtn: TextView
+
+        fun refreshRecorderBarVisuals(lastActionLabel: String? = null) {
+            val count = recordedActions.size
+            val borderColor = if (capturePaused) UiKit.ACCENT_AMBER else UiKit.ACCENT_RED
+            bar.background = UiKit.roundedBg(0xEE0F172A.toInt(), UiKit.dpF(ctx, 15f), UiKit.dp(ctx, 1), borderColor)
+            statusDot.background = UiKit.circleBg(if (capturePaused) UiKit.ACCENT_AMBER else UiKit.ACCENT_RED)
+            statusTv.text = when {
+                capturePaused && count == 0 -> "待命穿透 · 切到目标页面后点「开始」"
+                capturePaused -> "已暂停（$count 步）· 可自由操作页面"
+                count == 0 && shizukuPassThrough -> "$modeTag（0 步）· 直接操作屏幕"
+                count == 0 -> "$modeTag（0 步）· 在屏幕上点击或滑动"
+                lastActionLabel != null -> "$modeTag（$count 步 · $lastActionLabel）"
+                else -> "$modeTag（$count 步）"
+            }
+            if (capturePaused) {
+                pauseResumeBtn.text = if (count == 0) "开始" else "继续"
+                pauseResumeBtn.background = UiKit.roundedBg(UiKit.ACCENT_BLUE, UiKit.dpF(ctx, 99f))
+            } else {
+                pauseResumeBtn.text = "暂停"
+                pauseResumeBtn.background = UiKit.roundedBg(UiKit.ACCENT_AMBER, UiKit.dpF(ctx, 99f))
+            }
+            undoBtn.isEnabled = count > 0
+            undoBtn.alpha = if (count > 0) 1f else 0.42f
+            captureViewRef?.visibility = if (capturePaused) View.GONE else View.VISIBLE
         }
 
         fun recordGesture(
@@ -2462,6 +2545,7 @@ class OverlayController(
             downTs: Long = 0L,
             endTs: Long = 0L
         ) {
+            if (capturePaused) return
             val effectiveDelay = when {
                 recordedActions.isEmpty() -> 0L
                 downTs > 0L && recordedEndTimes.isNotEmpty() && recordedEndTimes.last() > 0L ->
@@ -2494,7 +2578,7 @@ class OverlayController(
             }
             recordedActions.add(action)
             recordedEndTimes.add(endTs)
-            statusTv.text = "⏺ $modeTag（${recordedActions.size} 步 · ${action.type.label}）"
+            refreshRecorderBarVisuals(lastActionLabel = action.type.label)
             if (shizukuPassThrough) {
                 ensureTouchIndicator()
                 touchIndicatorView?.visibility = View.VISIBLE
@@ -2505,25 +2589,27 @@ class OverlayController(
             }
         }
 
-        val bar = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiKit.roundedBg(0xEE0F172A.toInt(), UiKit.dpF(ctx, 14f), UiKit.dp(ctx, 1), UiKit.ACCENT_RED)
-            val ph = UiKit.dp(ctx, 10)
-            val pv = UiKit.dp(ctx, 7)
-            setPadding(ph, pv, ph, pv)
-        }
-        statusTv.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-
-        val undoBtn = UiKit.makePillButton(ctx, "撤销", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 11.5f, padH = 8, padV = 5) {
-            if (recordedActions.isNotEmpty()) {
-                recordedActions.removeAt(recordedActions.lastIndex)
-                if (recordedEndTimes.isNotEmpty()) {
-                    recordedEndTimes.removeAt(recordedEndTimes.lastIndex)
+        pauseResumeBtn = UiKit.makePillButton(ctx, if (capturePaused) "开始" else "暂停", UiKit.ACCENT_AMBER, Color.WHITE, textSizeSp = 11.5f, padH = 8, padV = 5) {
+            val nowWall = System.currentTimeMillis()
+            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+            capturePaused = !capturePaused
+            if (capturePaused) {
+                pauseStartedWallMs = nowWall
+                pauseStartedElapsedMs = nowElapsed
+            } else {
+                // Exclude time spent paused from the next recorded step's delayBeforeMs
+                if (pauseStartedWallMs > 0L) {
+                    val wallDelta = (nowWall - pauseStartedWallMs).coerceAtLeast(0L)
+                    captureViewRef?.advanceLastEndTime(wallDelta)
                 }
-                captureViewRef?.undoLast()
-                statusTv.text = if (recordedActions.isEmpty()) idleHint else "⏺ $modeTag（${recordedActions.size} 步）"
+                if (pauseStartedElapsedMs > 0L && recordedEndTimes.isNotEmpty() && recordedEndTimes.last() > 0L) {
+                    val elapsedDelta = (nowElapsed - pauseStartedElapsedMs).coerceAtLeast(0L)
+                    recordedEndTimes[recordedEndTimes.lastIndex] += elapsedDelta
+                }
+                pauseStartedWallMs = 0L
+                pauseStartedElapsedMs = 0L
             }
+            refreshRecorderBarVisuals()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2531,26 +2617,46 @@ class OverlayController(
             ).apply { marginStart = UiKit.dp(ctx, 6) }
         }
 
-        val saveBtn = UiKit.makePillButton(ctx, "完成保存", UiKit.ACCENT_GREEN, Color.WHITE, textSizeSp = 11.5f, padH = 10, padV = 5) {
-            val prev = savedTaskBeforeRecord
-            val prevBlank = savedBlankDraftBeforeRecord
-            dismissRecorder()
-            if (recordedActions.isEmpty()) {
-                Toast.makeText(service, "未录制到任何动作", Toast.LENGTH_SHORT).show()
-                if (prev != null) showTask(prev, isBlankDraft = prevBlank)
-            } else {
-                val (recW, recH) = TaskStore.screenSize(service)
-                val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-                val task = ClickTask(
-                    name = "录制任务 $ts",
-                    loopCount = 1,
-                    actions = recordedActions,
-                    isRecorded = true,
-                    refWidth = recW,
-                    refHeight = recH
-                )
-                onComplete(task)
+        undoBtn = UiKit.makePillButton(ctx, "撤销", UiKit.BG_SURFACE, Color.WHITE, textSizeSp = 11.5f, padH = 8, padV = 5) {
+            if (recordedActions.isNotEmpty()) {
+                recordedActions.removeAt(recordedActions.lastIndex)
+                if (recordedEndTimes.isNotEmpty()) {
+                    recordedEndTimes.removeAt(recordedEndTimes.lastIndex)
+                }
+                if (recordedEndTimes.isNotEmpty() && recordedEndTimes.last() > 0L) {
+                    recordedEndTimes[recordedEndTimes.lastIndex] = android.os.SystemClock.elapsedRealtime()
+                }
+                captureViewRef?.undoLast()
+                refreshRecorderBarVisuals()
             }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = UiKit.dp(ctx, 5) }
+        }
+
+        val saveBtn = UiKit.makePillButton(ctx, "完成保存", UiKit.ACCENT_GREEN, Color.WHITE, textSizeSp = 11.5f, padH = 9, padV = 5) {
+            if (recordedActions.isEmpty()) {
+                Toast.makeText(
+                    service,
+                    if (capturePaused) "请先点「开始」并录制至少 1 个动作（退出请点「取消」）" else "还没有录到动作，请先操作屏幕（退出请点「取消」）",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@makePillButton
+            }
+            dismissRecorder()
+            val (recW, recH) = TaskStore.screenSize(service)
+            val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+            val task = ClickTask(
+                name = "录制任务 $ts",
+                loopCount = 1,
+                actions = recordedActions,
+                isRecorded = true,
+                refWidth = recW,
+                refHeight = recH
+            )
+            onComplete(task)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2570,18 +2676,16 @@ class OverlayController(
             ).apply { marginStart = UiKit.dp(ctx, 5) }
         }
 
+        bar.addView(statusDot)
         bar.addView(statusTv)
+        bar.addView(pauseResumeBtn)
         bar.addView(undoBtn)
         bar.addView(saveBtn)
         bar.addView(cancelBtn)
 
         val (sw, sh) = TaskStore.screenSize(service)
         val isLandscape = sw > sh
-        val barWidth = if (isLandscape) {
-            (sw * 0.62f).toInt().coerceIn(UiKit.dp(ctx, 360).coerceAtMost(sw - UiKit.dp(ctx, 24)), UiKit.dp(ctx, 520))
-        } else {
-            sw - UiKit.dp(ctx, 24)
-        }
+        val barWidth = computeRecorderBarWidthPx(sw, isLandscape, service.resources.displayMetrics.density)
         val barLp = makeRecorderParams(
             type = targetType,
             width = barWidth,
@@ -2599,6 +2703,8 @@ class OverlayController(
         if (!shizukuPassThrough) {
             val captureView = GestureCaptureCanvasView(ctx) { sx, sy, ex, ey, dur, delay ->
                 recordGesture(sx, sy, ex, ey, dur, delay)
+            }.apply {
+                visibility = if (capturePaused) View.GONE else View.VISIBLE
             }
             captureViewRef = captureView
             val captureLp = makeRecorderParams(
@@ -2645,6 +2751,13 @@ class OverlayController(
             }
         }
 
+        refreshRecorderBarVisuals()
+        lastObservedLandscape = isLandscape
+        lastObservedWidth = sw
+        lastObservedHeight = sh
+        registerDisplayListener()
+        onOverlayStateChanged()
+
         if (shizukuPassThrough) {
             shizukuRecordingActive = true
             val poll = object : Runnable {
@@ -2654,7 +2767,7 @@ class OverlayController(
                         val batch = ShizukuManager.drainRecordedGestures()
                         if (batch.isNotEmpty() && shizukuRecordingActive && !isShutDown) {
                             mainHandler.post {
-                                if (!shizukuRecordingActive || isShutDown) return@post
+                                if (!shizukuRecordingActive || isShutDown || capturePaused) return@post
                                 val (curW, curH) = TaskStore.screenSize(service)
                                 val rot = currentDisplayRotation()
                                 for (line in batch.lineSequence()) {
@@ -2707,8 +2820,11 @@ class OverlayController(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    lp.x = (initX + ev.rawX - downX).roundToInt()
-                    lp.y = (initY + ev.rawY - downY).roundToInt()
+                    val (sw, sh) = TaskStore.screenSize(service)
+                    val tw = target.width.coerceAtLeast(UiKit.dp(service, 240))
+                    val th = target.height.coerceAtLeast(UiKit.dp(service, 44))
+                    lp.x = (initX + ev.rawX - downX).roundToInt().coerceIn(0, (sw - tw).coerceAtLeast(0))
+                    lp.y = (initY + ev.rawY - downY).roundToInt().coerceIn(0, (sh - th).coerceAtLeast(0))
                     runCatching { if (target.isAttachedToWindow) windowMgr.updateViewLayout(target, lp) }
                     true
                 }
@@ -2718,6 +2834,7 @@ class OverlayController(
     }
 
     private fun dismissRecorder() {
+        val hadRecorder = recorderBar != null || recorderCanvas != null || shizukuRecordingActive
         val wasRecording = shizukuRecordingActive
         shizukuRecordingActive = false
         recorderPollRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -2735,6 +2852,12 @@ class OverlayController(
         barView?.let { safeRemove(it) }
         canvasView?.let { safeRemove(it) }
         touchIndicatorView?.visibility = View.GONE
+        if (controlBarView == null) {
+            unregisterDisplayListener()
+        }
+        if (hadRecorder) {
+            onOverlayStateChanged()
+        }
     }
 
     private fun safeAdd(v: View, lp: WindowManager.LayoutParams): Boolean {
@@ -2860,6 +2983,20 @@ class OverlayController(
          * Blank drafts with 0 keys are never auto-saved; once >=1 key is added they auto-save.
          */
         const val MAX_MULTI_TOUCH_FINGERS = 6
+
+        fun computeRecorderBarWidthPx(screenWidthPx: Int, isLandscape: Boolean, density: Float): Int {
+            val d = density.coerceAtLeast(1f)
+            val marginPx = (24f * d).roundToInt()
+            val maxAvail = (screenWidthPx - marginPx).coerceAtLeast(240)
+            return if (isLandscape) {
+                (screenWidthPx * 0.68f).roundToInt().coerceIn(
+                    (400f * d).roundToInt().coerceAtMost(maxAvail),
+                    (580f * d).roundToInt().coerceAtMost(maxAvail)
+                )
+            } else {
+                maxAvail
+            }
+        }
 
         fun shouldDiscardBlankDraft(startedAsBlankDraft: Boolean, actionCount: Int): Boolean =
             startedAsBlankDraft && actionCount <= 0

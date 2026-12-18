@@ -212,11 +212,20 @@ class ClickerAccessibilityService : AccessibilityService() {
     val isOverlayShowing: Boolean
         get() = ::overlayController.isInitialized && overlayController.isShowing
 
+    val isRecording: Boolean
+        get() = ::overlayController.isInitialized && overlayController.isRecording
+
     val currentOverlayTask: ClickTask?
         get() = if (::overlayController.isInitialized) overlayController.currentOverlayTask else null
 
     val isOverlayUnsavedDraft: Boolean
         get() = ::overlayController.isInitialized && overlayController.isShowingUnsavedDraft
+
+    fun expandOverlayIfCollapsed() {
+        if (::overlayController.isInitialized) {
+            overlayController.expandIfCollapsed()
+        }
+    }
 
     /**
      * Keeps an open floating overlay synchronized whenever the same task is saved in TaskEditorActivity,
@@ -279,6 +288,10 @@ class ClickerAccessibilityService : AccessibilityService() {
     }
 
     fun startTask(task: ClickTask) {
+        if (task.actions.isEmpty()) {
+            Toast.makeText(this, "任务没有任何动作，请先在悬浮窗点「添加」添加键位", Toast.LENGTH_SHORT).show()
+            return
+        }
         val (sw, sh) = TaskStore.screenSize(this)
         val effective = if (task.refWidth > 0 && task.refHeight > 0 &&
             (task.refWidth != sw || task.refHeight != sh) &&
@@ -353,9 +366,9 @@ class ClickerAccessibilityService : AccessibilityService() {
         notifyStateListeners()
     }
 
-    fun startRecording(onSaved: (ClickTask) -> Unit) {
+    fun startRecording(deferCapture: Boolean = false, onSaved: (ClickTask) -> Unit) {
         stopTask()
-        overlayController.startRecording { recordedTask ->
+        overlayController.startRecording(deferCapture = deferCapture) { recordedTask ->
             TaskStore.upsertTask(this, recordedTask)
             Toast.makeText(
                 this,

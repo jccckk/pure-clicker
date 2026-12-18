@@ -349,14 +349,28 @@ class TestActivity : Activity() {
         return capsule
     }
 
-    private fun expectedTotalForTask(task: ClickTask?): Int {
-        if (task == null || task.loopCount <= 0 || task.actions.isEmpty()) return 0
-        var perLoop = 0L
-        for (a in task.actions) {
-            perLoop += a.repeatCount.coerceAtLeast(1).toLong()
+    private fun expectedTotalForTask(task: ClickTask?): Int = expectedCanvasGestures(task)
+
+    companion object {
+        /**
+         * Calculates expected touch events received by ClickTestCanvasView for a finite-loop task:
+         * DOUBLE_CLICK dispatches 2 touches per repeat; GLOBAL_BACK/GLOBAL_HOME dispatch 0 canvas touches.
+         */
+        fun expectedCanvasGestures(task: ClickTask?): Int {
+            if (task == null || task.loopCount <= 0 || task.actions.isEmpty()) return 0
+            var perLoop = 0L
+            for (a in task.actions) {
+                val rep = a.repeatCount.coerceAtLeast(1).toLong()
+                perLoop += when (a.type) {
+                    com.pure.clicker.model.ActionType.DOUBLE_CLICK -> rep * 2L
+                    com.pure.clicker.model.ActionType.GLOBAL_BACK,
+                    com.pure.clicker.model.ActionType.GLOBAL_HOME -> 0L
+                    else -> rep
+                }
+            }
+            val total = perLoop * task.loopCount.toLong()
+            return total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }
-        val total = perLoop * task.loopCount.toLong()
-        return total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     private fun refreshLiveStatus() {
@@ -412,9 +426,20 @@ class TestActivity : Activity() {
             Toast.makeText(this, "请先在首页开启无障碍服务", Toast.LENGTH_SHORT).show()
             return
         }
+        if (svc.isRecording) {
+            Toast.makeText(this, "当前正在手势录制中，请先完成或取消录制", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (svc.isTaskRunning) {
             val runningName = svc.currentOverlayTask?.name ?: "当前方案"
             Toast.makeText(this, "「$runningName」正在运行中，未中断执行", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (svc.isOverlayShowing) {
+            svc.expandOverlayIfCollapsed()
+            val curName = svc.currentOverlayTask?.name ?: "当前方案"
+            Toast.makeText(this, "悬浮窗已开启（$curName）", Toast.LENGTH_SHORT).show()
+            refreshLiveStatus()
             return
         }
         val active = TaskStore.getActiveTask(this)

@@ -589,11 +589,15 @@ class MainActivity : Activity() {
         }
         val recBtn = makeActionCard(AppleIconType.RECORD_DOT, UiKit.IOS_RED, "录制手势") {
             ensureService { svc ->
-                svc.startRecording { recorded ->
+                // Launch in pass-through standby mode from Home so users can freely switch to a game or 测试 before tapping 「开始」
+                svc.startRecording(deferCapture = true) { recorded ->
                     TaskStore.setActiveTaskId(this, recorded.id)
+                    svc.showTaskOverlay(recorded)
                     runOnUiThread {
-                        refreshActivePlanCard()
-                        if (activeTab == 1) renderPlansList()
+                        if (!isFinishing && !isDestroyed) {
+                            refreshActivePlanCard()
+                            if (activeTab == 1) renderPlansList()
+                        }
                     }
                 }
             }
@@ -836,7 +840,7 @@ class MainActivity : Activity() {
                         .setTitle("确认删除方案")
                         .setMessage("确定要删除「${task.name}」（${task.actions.size} 个动作）吗？删除后也可通过底部撤销条恢复。")
                         .setPositiveButton("确认删除") { _, _ ->
-                            val backup = task.deepCopy()
+                            val backup = task.deepCopy().apply { scheduledAtMillis = 0L }
                             AlarmReceiver.cancelTask(this, task.id)
                             TaskStore.deleteTask(this, task.id)
                             val svc = ClickerAccessibilityService.instance
@@ -1081,11 +1085,13 @@ class MainActivity : Activity() {
         }
         animateBannerVisibility(!a11yConnected)
 
-        val active = svc != null && (svc.isOverlayShowing || svc.isTaskRunning || svc.isTaskPaused)
-        val running = svc?.isTaskRunning == true
+        val recording = svc?.isRecording == true
+        val active = svc != null && (svc.isOverlayShowing || svc.isTaskRunning || svc.isTaskPaused || recording)
+        val running = svc?.isTaskRunning == true || recording
         heroOrb.setActiveState(active = active, running = running, animate = true)
         heroLabelTv.text = when {
-            running -> "连点运行中"
+            recording -> "手势录制中"
+            svc?.isTaskRunning == true -> "连点运行中"
             active -> "已启动浮窗"
             else -> "启动浮窗"
         }
@@ -1165,6 +1171,13 @@ class MainActivity : Activity() {
         val svc = ClickerAccessibilityService.instance
         if (svc == null) {
             showAccessibilityAutoPrompt()
+            return
+        }
+        if (svc.isRecording) {
+            svc.hideOverlay()
+            heroOrb.setActiveState(active = false, running = false, animate = true)
+            heroLabelTv.text = "启动浮窗"
+            Toast.makeText(this, "已取消并关闭手势录制", Toast.LENGTH_SHORT).show()
             return
         }
         if (svc.isOverlayShowing || svc.isTaskRunning || svc.isTaskPaused) {

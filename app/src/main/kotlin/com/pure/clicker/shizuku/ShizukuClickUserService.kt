@@ -546,7 +546,13 @@ class ShizukuClickUserService : IShizukuClickService.Stub {
         val p = geteventProcess
         geteventProcess = null
         if (p != null) {
-            runCatching { p.destroy() }
+            runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    p.destroyForcibly()
+                } else {
+                    p.destroy()
+                }
+            }
         }
         recordedQueue.clear()
     }

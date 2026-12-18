@@ -241,8 +241,22 @@ class GestureCaptureCanvasView(
         if (trailEndTimes.isNotEmpty()) {
             trailEndTimes.removeAt(trailEndTimes.lastIndex)
         }
-        lastUpTime = trailEndTimes.lastOrNull() ?: 0L
+        if (trailEndTimes.isNotEmpty()) {
+            // Re-anchor remaining last step's end timestamp to now so re-recording doesn't bake in undo UI time
+            val now = System.currentTimeMillis()
+            trailEndTimes[trailEndTimes.lastIndex] = now
+            lastUpTime = now
+        } else {
+            lastUpTime = 0L
+        }
         invalidate()
+    }
+
+    fun advanceLastEndTime(deltaMs: Long) {
+        if (deltaMs <= 0L || trailEndTimes.isEmpty()) return
+        val updated = trailEndTimes[trailEndTimes.lastIndex] + deltaMs
+        trailEndTimes[trailEndTimes.lastIndex] = updated
+        lastUpTime = updated
     }
 
     fun clearAll() {
@@ -288,7 +302,15 @@ class GestureCaptureCanvasView(
                 invalidate()
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_CANCEL -> {
+                // Never record cancelled system gestures (e.g. edge back swipe or status bar pull)
+                if (active) {
+                    active = false
+                    invalidate()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
                 if (!active) return true
                 active = false
                 val upTime = System.currentTimeMillis()
@@ -307,21 +329,49 @@ class GestureCaptureCanvasView(
         return super.onTouchEvent(event)
     }
 
+    private val screenLoc = IntArray(2)
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+        getLocationOnScreen(screenLoc)
+        val ox = screenLoc[0].toFloat()
+        val oy = screenLoc[1].toFloat()
         val r = UiKit.dpF(context, 16f)
+        val headLen = UiKit.dpF(context, 11f)
         trail.forEachIndexed { idx, (start, end) ->
-            canvas.drawCircle(start.x, start.y, r, dotPaint)
-            canvas.drawText("${idx + 1}", start.x, start.y + labelPaint.textSize * 0.35f, labelPaint)
+            val sx = start.x - ox
+            val sy = start.y - oy
             if (end != null) {
-                canvas.drawLine(start.x, start.y, end.x, end.y, activePaint)
-                canvas.drawCircle(end.x, end.y, r * 0.6f, dotPaint)
+                val ex = end.x - ox
+                val ey = end.y - oy
+                canvas.drawLine(sx, sy, ex, ey, activePaint)
+                canvas.drawCircle(ex, ey, r * 0.55f, dotPaint)
+                val angle = atan2((ey - sy).toDouble(), (ex - sx).toDouble())
+                canvas.drawLine(
+                    ex, ey,
+                    (ex - headLen * cos(angle - 0.50)).toFloat(),
+                    (ey - headLen * sin(angle - 0.50)).toFloat(),
+                    activePaint
+                )
+                canvas.drawLine(
+                    ex, ey,
+                    (ex - headLen * cos(angle + 0.50)).toFloat(),
+                    (ey - headLen * sin(angle + 0.50)).toFloat(),
+                    activePaint
+                )
             }
+            // Draw start circle & step number ON TOP of swipe trail so digits stay crisp and unobstructed
+            canvas.drawCircle(sx, sy, r, dotPaint)
+            canvas.drawText("${idx + 1}", sx, sy + labelPaint.textSize * 0.35f, labelPaint)
         }
         if (active) {
-            canvas.drawCircle(downX, downY, r, activePaint)
-            canvas.drawLine(downX, downY, currX, currY, activePaint)
+            val sx = downX - ox
+            val sy = downY - oy
+            val cx = currX - ox
+            val cy = currY - oy
+            canvas.drawLine(sx, sy, cx, cy, activePaint)
+            canvas.drawCircle(sx, sy, r, activePaint)
         }
     }
 }
