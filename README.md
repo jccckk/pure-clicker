@@ -57,7 +57,11 @@ app/src/
 │   │       └── BuildInfo.kt                # 构建指纹与版本信息展示
 │   └── res/                                # 矢量启动图标、主题与无障碍配置
 └── test/kotlin/com/pure/clicker/
-    └── ClickModelsTest.kt                  # 22 项核心逻辑单元测试
+    └── ClickModelsTest.kt                  # 23 项核心逻辑单元测试
+scripts/
+└── smoke_test_adb.ps1                      # 模拟器/真机端到端冒烟测试脚本（校验 NOT_TOUCHABLE、画布实收计数与单点即停）
+.github/workflows/
+└── ci.yml                                  # GitHub Actions 自动单测与 Debug/Release 构建校验
 ```
 
 ## 本地构建与测试
@@ -67,6 +71,9 @@ app/src/
 ```bash
 # 运行全部单元测试并构建 Release APK
 ./gradlew testDebugUnitTest assembleRelease
+
+# 连接模拟器或测试机后运行端到端冒烟校验
+pwsh -File scripts/smoke_test_adb.ps1 -Serial 127.0.0.1:16384
 ```
 
 如需使用固定正式签名支持覆盖升级，可在项目根目录创建 `keystore.properties`（已加入 `.gitignore`，切勿提交至公开仓库）：
@@ -80,8 +87,12 @@ keyPassword=your_key_password
 
 ## 当前版本
 
-- **最新版本**：**v1.0.34**（`versionCode = 35`，Release APK **213.68 KB**）
-  - 新增设置页「覆盖所有方案」开关（打开同步覆盖全部新旧方案并联动活跃浮窗，关闭仅作用于新建方案）
-  - 全界面 32 位 `RGBA_8888` 真彩清晰度升级与纯矢量准星标点重构
-  - 放大手势录制悬浮条与竖屏双行胶囊布局
+- **最新版本**：**v1.0.35**（`versionCode = 36`）
+  - 根治未提前打开浮窗时直接启动连点导致标点未提交 `FLAG_NOT_TOUCHABLE` 吃光点击的时序 Bug（`showTask(startInRunningMode = true)` 创建即穿透 + `safeUpdate()` 附着前自动挂起并在 `onViewAttachedToWindow` 瞬间补刷）
+  - 修复高频点击期间测试页底栏 `⏹` / `⏸` 与浮窗停止键偶发首击点空（`dispatchTouchEvent` 按下/副指即刻响应 + `ACTION_CANCEL` 防漏停）
+  - 补齐 MIT [LICENSE](./LICENSE)、GitHub Actions CI（[ci.yml](./.github/workflows/ci.yml)）与端到端 ADB 冒烟校验脚本（[smoke_test_adb.ps1](./scripts/smoke_test_adb.ps1)）
 - 完整历史版本变更请参阅 [CHANGELOG.md](./CHANGELOG.md)。
+
+## 开源协议
+
+本项目基于 [MIT License](./LICENSE) 开源。

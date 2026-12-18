@@ -2,6 +2,15 @@
 
 本文件记录「纯净连点器 (Pure Clicker)」的各版本功能更新与问题修复。
 
+## v1.0.35 (`versionCode = 36`)
+- **根治「未开浮窗直接启动导致标点吃点击」时序 Bug**：
+  - `OverlayController.showTask(..., startInRunningMode = true)` 支持直接以 `FLAG_NOT_TOUCHABLE` + `0.35f` 穿透态创建标点（统一走 `computeMarkerWindowConfig()` 单一数据源，并兼容 `TYPE_APPLICATION_OVERLAY` 透明度上限 `0.45f`）。
+  - 重写 `OverlayController.safeUpdate()`：当 View 刚 `addView` 尚未完成 `isAttachedToWindow` 时，自动挂载一次性 `OnAttachStateChangeListener` 在附着瞬间补刷 `updateViewLayout`，彻底杜绝窗口标志被静默跳过。
+  - 清理 `TestActivity` 中治标的 `220ms` 延迟补丁。
+- **修复高频运行下点 `⏹` / `⏸` 首击偶发点空**：
+  - `TestActivity.dispatchTouchEvent()` 在运行态命中底栏 `⏹` / `⏸` 时于 `ACTION_DOWN` / `ACTION_POINTER_DOWN` 立即触发停止/暂停（配合 350ms 防抖），彻底规避并发虚拟触点导致的事件取消漏停；悬浮条启动/暂停键在运行态未拖动被 `ACTION_CANCEL` 时同样可靠响应。
+- **工程配套与测试完善**：新增 MIT `LICENSE`、GitHub Actions CI（`.github/workflows/ci.yml`）、标点窗口标志单元测试（共 23 项）以及可复用的真机/模拟器端到端 ADB 冒烟校验脚本（`scripts/smoke_test_adb.ps1`）。
+
 ## v1.0.34 (`versionCode = 35`)
 - **新增「覆盖所有方案」开关**：在设置页「动作默认参数与防检测」卡片顶部加入持久化开关。开启后保存设置会同步覆盖全部已有方案的循环轮数、点击间隔及按下/长按/滑动时长，并实时联动当前已打开的悬浮窗；关闭时仅作用于新建方案与新添加步骤。
 - 统一新建长按、滑动步骤默认使用全局点击间隔；「恢复默认」自动将覆盖开关重置为关闭，防止误改旧方案。

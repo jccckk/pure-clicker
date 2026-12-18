@@ -334,7 +334,7 @@ class ClickerAccessibilityService : AccessibilityService() {
         TaskStore.setActiveTaskId(this, effective.id)
         val settings = TaskStore.loadSettings(this)
         if (!overlayController.isShowingTask(effective.id)) {
-            if (!overlayController.showTask(effective.deepCopy())) {
+            if (!overlayController.showTask(effective.deepCopy(), startInRunningMode = true)) {
                 Toast.makeText(this, "悬浮窗创建失败，请在无障碍设置中重新开启「纯净连点器」", Toast.LENGTH_LONG).show()
                 return
             }

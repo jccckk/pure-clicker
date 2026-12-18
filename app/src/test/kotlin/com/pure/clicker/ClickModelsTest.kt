@@ -569,4 +569,32 @@ class ClickModelsTest {
         assertEquals(50L, task.actions[6].pressDurationMs)
         assertEquals(90L, task.actions[6].delayBeforeMs)
     }
+
+    @Test
+    fun markerWindowConfigSetsNotTouchableAndSafeAlphaAcrossStates() {
+        val flagNotTouchable = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val typeA11y = android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        val typeAppOverlay = android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+
+        val idle = OverlayController.computeMarkerWindowConfig(isRunning = false, isPaused = false, overlayType = typeA11y)
+        assertTrue(idle.touchable)
+        assertEquals(0, idle.flags and flagNotTouchable)
+        assertEquals(1.0f, idle.alpha, 0.001f)
+
+        val running = OverlayController.computeMarkerWindowConfig(isRunning = true, isPaused = false, overlayType = typeA11y)
+        assertFalse(running.touchable)
+        assertNotEquals(0, running.flags and flagNotTouchable)
+        assertEquals(0.35f, running.alpha, 0.001f)
+
+        val pausedA11y = OverlayController.computeMarkerWindowConfig(isRunning = false, isPaused = true, overlayType = typeA11y)
+        assertFalse(pausedA11y.touchable)
+        assertNotEquals(0, pausedA11y.flags and flagNotTouchable)
+        assertEquals(0.55f, pausedA11y.alpha, 0.001f)
+
+        // TYPE_APPLICATION_OVERLAY passthrough must cap alpha <= 0.45f for Android 12+ untrusted touch safety
+        val pausedAppOverlay = OverlayController.computeMarkerWindowConfig(isRunning = false, isPaused = true, overlayType = typeAppOverlay)
+        assertFalse(pausedAppOverlay.touchable)
+        assertNotEquals(0, pausedAppOverlay.flags and flagNotTouchable)
+        assertEquals(0.45f, pausedAppOverlay.alpha, 0.001f)
+    }
 }

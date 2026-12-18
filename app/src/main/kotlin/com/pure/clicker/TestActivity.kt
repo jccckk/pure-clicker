@@ -14,8 +14,10 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -46,9 +48,12 @@ class TestActivity : Activity() {
     private lateinit var capsuleStatusTv: TextView
     private lateinit var capsuleSubTv: TextView
     private lateinit var capsulePlayIcon: AppleIconView
+    private lateinit var playPauseCircle: FrameLayout
+    private lateinit var stopCircle: FrameLayout
 
     private var latestCanvasCount = 0
     private var wasEngineActive = false
+    private var lastFastCapsuleDispatchMs = 0L
     private var pendingOverlayTaskId: String? = null
     private var pendingAutoStartAfterOrient: Boolean = false
     private var trialOverlayConsumed: Boolean = false
@@ -337,6 +342,57 @@ class TestActivity : Activity() {
         super.onPause()
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val action = ev.actionMasked
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            val svc = ClickerAccessibilityService.instance
+            if (svc != null && svc.isTaskRunning && ::stopCircle.isInitialized && ::playPauseCircle.isInitialized) {
+                val idx = ev.actionIndex
+                val px = ev.getX(idx)
+                val py = ev.getY(idx)
+                val pad = UiKit.dpF(this, 8f)
+                val now = SystemClock.uptimeMillis()
+                when {
+                    isTouchInView(stopCircle, px, py, pad) -> {
+                        if (now - lastFastCapsuleDispatchMs >= 350L) {
+                            lastFastCapsuleDispatchMs = now
+                            pulseCircle(stopCircle)
+                            onCapsuleStopClicked()
+                        }
+                        return true
+                    }
+                    isTouchInView(playPauseCircle, px, py, pad) -> {
+                        if (now - lastFastCapsuleDispatchMs >= 350L) {
+                            lastFastCapsuleDispatchMs = now
+                            pulseCircle(playPauseCircle)
+                            onCapsulePlayPauseClicked()
+                        }
+                        return true
+                    }
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun isTouchInView(view: View, windowX: Float, windowY: Float, padPx: Float): Boolean {
+        if (view.visibility != View.VISIBLE || view.width <= 0 || view.height <= 0) return false
+        val loc = IntArray(2)
+        view.getLocationInWindow(loc)
+        val left = loc[0] - padPx
+        val top = loc[1] - padPx
+        val right = loc[0] + view.width + padPx
+        val bottom = loc[1] + view.height + padPx
+        return windowX in left..right && windowY in top..bottom
+    }
+
+    private fun pulseCircle(view: View) {
+        view.animate().cancel()
+        view.scaleX = 0.88f
+        view.scaleY = 0.88f
+        view.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+    }
+
     override fun onDestroy() {
         pendingRotateFallback?.let { mainHandler.removeCallbacks(it) }
         pendingRotateFallback = null
@@ -402,18 +458,21 @@ class TestActivity : Activity() {
         statusCol.addView(capsuleSubTv)
 
         // Pure White circular Play/Pause button
-        val playPauseCircle = FrameLayout(this).apply {
+        playPauseCircle = FrameLayout(this).apply {
             val sz = UiKit.dp(this@TestActivity, if (isLandscape) 40 else 44)
             layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = UiKit.dp(this@TestActivity, 10) }
             background = UiKit.circleBg(Color.WHITE)
             capsulePlayIcon = AppleIconView(this@TestActivity, AppleIconType.PLAY, 0xFF0F172A.toInt(), 2.0f)
             addView(capsulePlayIcon, FrameLayout.LayoutParams(UiKit.dp(this@TestActivity, 20), UiKit.dp(this@TestActivity, 20), Gravity.CENTER))
             UiKit.attachPressBounce(this, pressedScale = 0.88f)
-            setOnClickListener { onCapsulePlayPauseClicked() }
+            setOnClickListener {
+                if (SystemClock.uptimeMillis() - lastFastCapsuleDispatchMs < 350L) return@setOnClickListener
+                onCapsulePlayPauseClicked()
+            }
         }
 
         // Vibrant Apple Red circular Stop / Clear button
-        val stopCircle = FrameLayout(this).apply {
+        stopCircle = FrameLayout(this).apply {
             val sz = UiKit.dp(this@TestActivity, if (isLandscape) 40 else 44)
             layoutParams = LinearLayout.LayoutParams(sz, sz)
             background = UiKit.circleBg(UiKit.IOS_RED)
@@ -421,7 +480,10 @@ class TestActivity : Activity() {
                 UiKit.dp(this@TestActivity, 18), UiKit.dp(this@TestActivity, 18), Gravity.CENTER
             ))
             UiKit.attachPressBounce(this, pressedScale = 0.88f)
-            setOnClickListener { onCapsuleStopClicked() }
+            setOnClickListener {
+                if (SystemClock.uptimeMillis() - lastFastCapsuleDispatchMs < 350L) return@setOnClickListener
+                onCapsuleStopClicked()
+            }
         }
 
         capsule.addView(statusCol)
@@ -554,8 +616,11 @@ class TestActivity : Activity() {
             .setPositiveButton("临时按比例试运行") { _, _ ->
                 val tempScaled = task.scaledTo(curW, curH)
                 if (svc != null) {
-                    svc.showTaskOverlay(tempScaled)
-                    if (wantAutoStart) svc.startTask(tempScaled)
+                    if (wantAutoStart) {
+                        svc.startTask(tempScaled)
+                    } else {
+                        svc.showTaskOverlay(tempScaled)
+                    }
                     refreshLiveStatus()
                 }
             }
@@ -584,16 +649,10 @@ class TestActivity : Activity() {
             return
         }
         svc.setOverlayTemporarilyHidden(false)
-        svc.showTaskOverlay(task)
         if (wantAutoStart) {
-            // Give WindowManager a brief settle window so markers commit FLAG_NOT_TOUCHABLE cleanly before first tap
-            mainHandler.postDelayed({
-                if (!isFinishing && !isDestroyed && ClickerAccessibilityService.instance === svc) {
-                    svc.startTask(task)
-                    refreshLiveStatus()
-                }
-            }, 220L)
+            svc.startTask(task)
         } else {
+            svc.showTaskOverlay(task)
             val (curW, curH) = TaskStore.screenSize(this)
             val orientNote = if (orientationAutoSwitched) {
                 "已自动切换${if (curW > curH) "横屏" else "竖屏"}并加载"

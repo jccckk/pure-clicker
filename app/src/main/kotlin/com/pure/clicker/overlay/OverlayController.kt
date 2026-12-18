@@ -201,6 +201,7 @@ class OverlayController(
     @Volatile
     private var isShutDown = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingAttachUpdates = java.util.WeakHashMap<View, Pair<WindowManager.LayoutParams, View.OnAttachStateChangeListener>>()
     private val recorderExecutor = Executors.newSingleThreadExecutor()
     private var recorderPollRunnable: Runnable? = null
 
@@ -523,13 +524,17 @@ class OverlayController(
         }
     }
 
-    fun showTask(task: ClickTask, isBlankDraft: Boolean = false): Boolean {
+    fun showTask(task: ClickTask, isBlankDraft: Boolean = false, startInRunningMode: Boolean = false): Boolean {
         if (isShutDown) return false
         recordingGeneration++
         dismissActiveDialog()
         dismissRecorder()
         val sameInstance = currentTask === task
         val sameTaskId = currentTask?.id == task.id
+        if (startInRunningMode) {
+            running = true
+            paused = false
+        }
         currentTask = task
         loadedTaskUpdatedAt = task.updatedAtMillis
         overlayDirty = false
@@ -541,6 +546,7 @@ class OverlayController(
             // Sweep any stray/orphaned overlay windows before attaching a fresh control bar
             purgeAllTrackedWindows(service)
             if (!attachControlBar()) {
+                if (startInRunningMode) running = false
                 currentTask = null
                 isUnsavedDraft = false
                 startedAsBlankDraft = false
@@ -671,21 +677,11 @@ class OverlayController(
     fun setMarkersRunningMode(isRunning: Boolean, autoCollapse: Boolean) {
         running = isRunning
         if (controlBarView == null) return
-        val locked = isRunning || paused
-        val touchable = !locked
-        val alphaVal = when {
-            isRunning -> 0.35f
-            paused -> 0.55f
-            else -> 1.0f
-        }
         for (m in markers) {
-            m.params.flags = if (touchable) {
-                (m.params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv())
-            } else {
-                (m.params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-            }
-            m.params.alpha = alphaVal
-            m.view.alpha = alphaVal
+            val cfg = computeMarkerWindowConfig(isRunning = isRunning, isPaused = paused, overlayType = m.params.type)
+            m.params.flags = cfg.flags
+            m.params.alpha = cfg.alpha
+            m.view.alpha = cfg.alpha
             safeUpdate(m.view, m.params)
         }
         // Hide swipe guide overlay while running so zero extra fullscreen layers sit above target apps
@@ -853,6 +849,7 @@ class OverlayController(
             heightPx: Int = btnH,
             topMarginDp: Int = spec.itemMarginDp,
             onLongClick: (() -> Unit)? = null,
+            triggerOnCancelWhenRunning: Boolean = false,
             onClick: () -> Unit
         ): SidebarIconButton = SidebarIconButton(
             context = service,
@@ -861,7 +858,14 @@ class OverlayController(
             tileBgColor = bg
         ).apply {
             layoutParams = LinearLayout.LayoutParams(UiKit.dp(service, spec.btnWDp), heightPx)
-            makeDraggable(this, rail, lp, onClick = onClick, onLongClick = onLongClick)
+            makeDraggable(
+                this,
+                rail,
+                lp,
+                onClick = onClick,
+                onLongClick = onLongClick,
+                triggerOnCancelWhenRunning = triggerOnCancelWhenRunning
+            )
         }
 
         // 1. 启动 / 暂停 / 继续 (Top highlighted green/red/amber pill)
@@ -870,7 +874,8 @@ class OverlayController(
             label = "启动",
             bg = UiKit.ACCENT_GREEN,
             heightPx = topBtnH,
-            topMarginDp = 0
+            topMarginDp = 0,
+            triggerOnCancelWhenRunning = true
         ) {
             val task = currentTask ?: return@makeItem
             dismissActiveDialog()
@@ -1954,8 +1959,13 @@ class OverlayController(
                 ActionType.AREA_CLICK -> {
                     val wPx = action.areaWidth.roundToInt().coerceIn(UiKit.dp(service, 56), 900)
                     val hPx = action.areaHeight.roundToInt().coerceIn(UiKit.dp(service, 56), 900)
-                    val view = AreaTargetView(service, "${stepNum}区域", action.type.colorHex)
-                    val lp = baseScreenParams(wPx, hPx, touchable = !running && !paused).apply {
+                    val cfg = computeMarkerWindowConfig(isRunning = running, isPaused = paused, overlayType = overlayType())
+                    val view = AreaTargetView(service, "${stepNum}区域", action.type.colorHex).apply {
+                        alpha = cfg.alpha
+                    }
+                    val lp = baseScreenParams(wPx, hPx, touchable = cfg.touchable).apply {
+                        flags = cfg.flags
+                        alpha = cfg.alpha
                         x = (action.x - wPx / 2f).roundToInt()
                         y = (action.y - hPx / 2f).roundToInt()
                     }
@@ -2046,7 +2056,9 @@ class OverlayController(
         }
         refreshSwipeLines()
         applyMarkerVisibility()
-        if (running) setMarkersRunningMode(true, false)
+        if (running) {
+            touchIndicatorView?.visibility = if (TaskStore.loadSettings(service).showTouchIndicator) View.VISIBLE else View.GONE
+        }
     }
 
     private fun addPointMarker(
@@ -2058,8 +2070,13 @@ class OverlayController(
         setPos: (Float, Float) -> Unit
     ) {
         val (cx0, cy0) = getPos()
-        val view = TargetPointView(service, label, color, sizePx)
-        val lp = baseScreenParams(sizePx, sizePx, touchable = !running && !paused).apply {
+        val cfg = computeMarkerWindowConfig(isRunning = running, isPaused = paused, overlayType = overlayType())
+        val view = TargetPointView(service, label, color, sizePx).apply {
+            alpha = cfg.alpha
+        }
+        val lp = baseScreenParams(sizePx, sizePx, touchable = cfg.touchable).apply {
+            flags = cfg.flags
+            alpha = cfg.alpha
             x = (cx0 - sizePx / 2f).roundToInt()
             y = (cy0 - sizePx / 2f).roundToInt()
         }
@@ -2155,7 +2172,8 @@ class OverlayController(
         target: View,
         lp: WindowManager.LayoutParams,
         onClick: (() -> Unit)?,
-        onLongClick: (() -> Unit)? = null
+        onLongClick: (() -> Unit)? = null,
+        triggerOnCancelWhenRunning: Boolean = false
     ) {
         var downRawX = 0f
         var downRawY = 0f
@@ -2235,7 +2253,9 @@ class OverlayController(
                             .setInterpolator(OvershootInterpolator(2.5f))
                             .start()
                     }
-                    if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && !longPressed) {
+                    val tapCompleted = ev.actionMasked == MotionEvent.ACTION_UP ||
+                        (triggerOnCancelWhenRunning && running && ev.actionMasked == MotionEvent.ACTION_CANCEL)
+                    if (tapCompleted && !moved && !longPressed) {
                         onClick?.invoke()
                     }
                     true
@@ -3169,18 +3189,64 @@ class OverlayController(
     }
 
     private fun safeUpdate(v: View, lp: WindowManager.LayoutParams) {
-        try {
-            val owner = lookupWindowManager(v) ?: wm()
-            if (v.isAttachedToWindow) owner.updateViewLayout(v, lp)
-        } catch (e: Exception) {
-            Log.w(TAG, "updateViewLayout failed: ${e.message}")
+        if (lp.type == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY &&
+            (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+        ) {
+            lp.alpha = lp.alpha.coerceAtMost(0.45f)
+        }
+        val owner = lookupWindowManager(v)
+        if (v.isAttachedToWindow) {
+            clearPendingAttachUpdate(v)
+            try {
+                (owner ?: wm()).updateViewLayout(v, lp)
+            } catch (e: Exception) {
+                Log.w(TAG, "updateViewLayout failed: ${e.message}")
+            }
+            return
+        }
+        // View was just added via safeAdd() on the current frame and hasn't finished its first attach pass.
+        // Never silently drop window flag/layout updates (such as FLAG_NOT_TOUCHABLE): flush them on attach.
+        if (owner != null) {
+            clearPendingAttachUpdate(v)
+            val listener = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(attached: View) {
+                    attached.removeOnAttachStateChangeListener(this)
+                    val entry = pendingAttachUpdates.remove(attached)
+                    val latestLp = entry?.first ?: lp
+                    val latestOwner = lookupWindowManager(attached) ?: return
+                    try {
+                        latestOwner.updateViewLayout(attached, latestLp)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Deferred updateViewLayout on attach failed: ${e.message}")
+                    }
+                }
+
+                override fun onViewDetachedFromWindow(detached: View) {
+                    detached.removeOnAttachStateChangeListener(this)
+                    pendingAttachUpdates.remove(detached)
+                }
+            }
+            pendingAttachUpdates[v] = lp to listener
+            v.addOnAttachStateChangeListener(listener)
         }
     }
 
+    private fun clearPendingAttachUpdate(v: View) {
+        val prev = pendingAttachUpdates.remove(v) ?: return
+        v.removeOnAttachStateChangeListener(prev.second)
+    }
+
     private fun safeRemove(v: View) {
+        clearPendingAttachUpdate(v)
         val ownerWm = unrecordAttachedWindow(v)
         detachViewFromWindowManagers(v, ownerWm, cachedWm, service)
     }
+
+    data class MarkerWindowConfig(
+        val touchable: Boolean,
+        val alpha: Float,
+        val flags: Int
+    )
 
     data class SidebarLayoutSpec(
         val horizontal: Boolean,
@@ -3266,6 +3332,34 @@ class OverlayController(
             count < 10_000L -> count.toString()
             count < 100_000L -> String.format(Locale.US, "%.1f万", count / 10_000.0)
             else -> "${count / 10_000L}万"
+        }
+
+        /**
+         * Single source of truth for floating marker window flags and transparency across
+         * idle, paused, and running states (both at creation time and on live updates).
+         */
+        fun computeMarkerWindowConfig(
+            isRunning: Boolean,
+            isPaused: Boolean,
+            overlayType: Int
+        ): MarkerWindowConfig {
+            val locked = isRunning || isPaused
+            val touchable = !locked
+            var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            if (!touchable) {
+                flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            }
+            var alpha = when {
+                isRunning -> 0.35f
+                isPaused -> 0.55f
+                else -> 1.0f
+            }
+            if (overlayType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY && !touchable) {
+                alpha = alpha.coerceAtMost(0.45f)
+            }
+            return MarkerWindowConfig(touchable = touchable, alpha = alpha, flags = flags)
         }
 
         fun clampMarkerCenter(cx: Float, cy: Float, sw: Int, sh: Int): Point2D {
