@@ -271,7 +271,8 @@ class MainActivity : Activity() {
             return container
         }
 
-        // Portrait: exact iPhone spatial composition matching reference mockup
+        // Portrait: exact iPhone spatial composition matching reference mockup, with Test launcher docked directly below top-right button
+        val topRightTestBtn = buildTopRightTestButton()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -284,11 +285,46 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER
             ))
+            addView(topRightTestBtn, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply { topMargin = UiKit.dp(this@MainActivity, 6) })
         }
         root.addView(heroCenter)
         root.addView(planSection)
         root.addView(quickActions)
         return root
+    }
+
+    private fun buildTopRightTestButton(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        val circle = UiKit.makeIosCircleButton(
+            context = this@MainActivity,
+            icon = AppleIconType.TAB_TEST,
+            sizeDp = 40,
+            iconDp = 20,
+            fillColor = UiKit.IOS_CARD,
+            iconColor = UiKit.IOS_BLUE,
+            strokeColor = 0xFFE6ECF5.toInt(),
+            elevationDp = 4f
+        ) {
+            openActivityAnimated(Intent(this@MainActivity, TestActivity::class.java))
+        }
+        val label = TextView(this@MainActivity).apply {
+            text = "测试"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_TEXT_SECONDARY)
+            gravity = Gravity.CENTER
+            setPadding(0, UiKit.dp(this@MainActivity, 3), 0, 0)
+        }
+        addView(circle)
+        addView(label)
+        setOnClickListener {
+            openActivityAnimated(Intent(this@MainActivity, TestActivity::class.java))
+        }
     }
 
     private fun buildHomeHeader(isLandscape: Boolean): LinearLayout {
@@ -350,6 +386,34 @@ class MainActivity : Activity() {
         }
 
         header.addView(titleCol)
+        if (isLandscape) {
+            // In landscape, dock a sleek white Apple Test pill inline left of settings circle so it never overlaps 切换>
+            val testPill = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = UiKit.roundedBg(UiKit.IOS_CARD, UiKit.dpF(this@MainActivity, 20f), UiKit.dp(this@MainActivity, 1), 0xFFE6ECF5.toInt())
+                UiKit.applySoftShadow(this, elevationDp = 4f, shadowTint = 0xFF94A3B8.toInt())
+                setPadding(UiKit.dp(this@MainActivity, 12), 0, UiKit.dp(this@MainActivity, 13), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    UiKit.dp(this@MainActivity, 40)
+                ).apply { marginEnd = UiKit.dp(this@MainActivity, 10) }
+                addView(AppleIconView(this@MainActivity, AppleIconType.TAB_TEST, UiKit.IOS_BLUE, 2.0f), LinearLayout.LayoutParams(
+                    UiKit.dp(this@MainActivity, 18), UiKit.dp(this@MainActivity, 18)
+                ).apply { marginEnd = UiKit.dp(this@MainActivity, 6) })
+                addView(TextView(this@MainActivity).apply {
+                    text = "测试"
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(UiKit.IOS_TEXT_PRIMARY)
+                })
+                UiKit.attachPressBounce(this, pressedScale = 0.92f)
+                setOnClickListener {
+                    openActivityAnimated(Intent(this@MainActivity, TestActivity::class.java))
+                }
+            }
+            header.addView(testPill)
+        }
         header.addView(settingsCircleBtn)
         return header
     }
@@ -870,7 +934,7 @@ class MainActivity : Activity() {
             val p = UiKit.dp(this@MainActivity, 5)
             setPadding(p, p, p, p)
             layoutParams = LinearLayout.LayoutParams(
-                if (isLandscape) UiKit.dp(this@MainActivity, 430) else LinearLayout.LayoutParams.MATCH_PARENT,
+                if (isLandscape) UiKit.dp(this@MainActivity, 340) else LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = UiKit.dp(this@MainActivity, 4)
@@ -910,16 +974,12 @@ class MainActivity : Activity() {
         val (pPill, pIcon, pText) = makeDockItem(AppleIconType.TAB_PLANS, "方案") { switchTab(1, animate = true) }
         tabPlansPill = pPill; tabPlansIcon = pIcon; tabPlansText = pText
 
-        val (tPill, _, _) = makeDockItem(AppleIconType.TAB_TEST, "测试") {
-            openActivityAnimated(Intent(this, TestActivity::class.java))
-        }
         val (sPill, _, _) = makeDockItem(AppleIconType.TAB_SETTINGS, "设置") {
             openActivityAnimated(Intent(this, SettingsActivity::class.java))
         }
 
         dock.addView(cPill)
         dock.addView(pPill)
-        dock.addView(tPill)
         dock.addView(sPill)
         return dock
     }

@@ -338,7 +338,9 @@ enum class SidebarIconType {
     SHOW_TARGETS,
     SAVE_EXIT,
     FOLD_UP,
-    UNFOLD_DOWN
+    UNFOLD_DOWN,
+    FOLD_LEFT,
+    UNFOLD_RIGHT
 }
 
 /**
@@ -449,9 +451,14 @@ class SidebarIconButton(
         val u = UiKit.dpF(context, 1f)
         val isFilledTile = tileBgColor != Color.TRANSPARENT
         val isCompactTile = w < 50f * u || h < 40f * u
-        // Concentric inner corner radius (matches outer rail radius - rail padding: 14+6=20dp, 11+4=15dp)
+        // Concentric inner corner radius matching outer rail radius - rail padding:
+        // Portrait vertical (56x54): 14 + 6 = 20dp | Horizontal landscape (50x46): 12 + 5 = 17dp | Compact vertical (46x42): 11 + 4 = 15dp
         val r = when {
-            isFilledTile -> if (w < 50f * u) 11f * u else 14f * u
+            isFilledTile -> when {
+                w >= 53f * u -> 14f * u
+                w >= 48f * u -> 12f * u
+                else -> 11f * u
+            }
             else -> if (isCompactTile) 9f * u else 11f * u
         }
 
@@ -493,21 +500,25 @@ class SidebarIconButton(
         }
 
         val cx = w / 2f
-        val isFoldToggle = iconType == SidebarIconType.FOLD_UP || iconType == SidebarIconType.UNFOLD_DOWN
+        val isFoldToggle = iconType == SidebarIconType.FOLD_UP ||
+            iconType == SidebarIconType.UNFOLD_DOWN ||
+            iconType == SidebarIconType.FOLD_LEFT ||
+            iconType == SidebarIconType.UNFOLD_RIGHT
         val s = when {
             isFilledTile -> minOf(w / (54f * u), h / (52f * u)).coerceIn(0.78f, 1.0f)
-            isFoldToggle -> (h / (36f * u)).coerceIn(0.80f, 1.0f)
-            else -> (h / (44f * u)).coerceIn(0.75f, 1.0f)
+            isFoldToggle -> minOf(w / (44f * u), h / (36f * u)).coerceIn(0.80f, 1.0f)
+            else -> minOf(w / (48f * u), h / (44f * u)).coerceIn(0.75f, 1.0f)
         }
         val cy = when {
             isFilledTile -> h * 0.35f
-            isFoldToggle -> h * 0.33f
+            isFoldToggle -> h * 0.34f
             else -> h * 0.35f
         }
         strokePaint.color = iconColor
         strokePaint.strokeWidth = when (iconType) {
             SidebarIconType.SETTINGS -> (1.42f * s).coerceAtLeast(1.15f) * u
-            SidebarIconType.FOLD_UP, SidebarIconType.UNFOLD_DOWN -> (1.55f * s).coerceAtLeast(1.25f) * u
+            SidebarIconType.FOLD_UP, SidebarIconType.UNFOLD_DOWN,
+            SidebarIconType.FOLD_LEFT, SidebarIconType.UNFOLD_RIGHT -> (1.60f * s).coerceAtLeast(1.30f) * u
             else -> (1.58f * s).coerceAtLeast(1.25f) * u
         }
         fillPaint.color = iconColor
@@ -628,12 +639,30 @@ class SidebarIconButton(
                 }
                 canvas.drawPath(p, strokePaint)
             }
+            SidebarIconType.FOLD_LEFT -> {
+                // Sleek Apple chevron.left for horizontal landscape bar collapse
+                val p = Path().apply {
+                    moveTo(cx + 2.4f * su, cy - 5.2f * su)
+                    lineTo(cx - 2.6f * su, cy)
+                    lineTo(cx + 2.4f * su, cy + 5.2f * su)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            SidebarIconType.UNFOLD_RIGHT -> {
+                // Sleek Apple chevron.right for horizontal landscape bar expand
+                val p = Path().apply {
+                    moveTo(cx - 2.4f * su, cy - 5.2f * su)
+                    lineTo(cx + 2.6f * su, cy)
+                    lineTo(cx - 2.4f * su, cy + 5.2f * su)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
         }
 
         val textBaselineY = when {
-            isFilledTile -> h - (8.4f * s).coerceAtLeast(6.0f) * u
-            isFoldToggle -> h - (if (h < 34f * u) 3.8f else 5.2f) * u
-            else -> h - (if (h < 38f * u) 3.6f else 5.0f) * u
+            isFilledTile -> h - (8.0f * s).coerceAtLeast(5.8f) * u
+            isFoldToggle -> h - (if (h < 34f * u) 3.8f else 5.8f) * u
+            else -> h - (if (h < 38f * u) 3.6f else 5.4f) * u
         }
         canvas.drawText(label, cx, textBaselineY, textPaint)
     }

@@ -129,6 +129,7 @@ class OverlayController(
     private var middleItemButtons: List<SidebarIconButton> = emptyList()
     private var foldDividerView: View? = null
     private var railCompactMode: Boolean = false
+    private var railHorizontalMode: Boolean = false
     private var activeDialog: Dialog? = null
 
     private data class AttachedMarker(
@@ -275,34 +276,56 @@ class OverlayController(
         val shouldCollapse = landscape && settings.autoCollapseOnLandscape
         val shouldExpand = !landscape && !running && settings.autoCollapseOnLandscape
 
-        // Dynamically adapt sidebar dimensions to the new screen height (e.g., portrait -> landscape game)
-        applyControlBarDensity(isCompactSidebarMode(sh))
+        // Dynamically adapt floating bar orientation (horizontal in landscape, vertical in portrait) & dimensions
+        val compactVert = !landscape && isCompactSidebarMode(sh)
+        applyControlBarLayout(horizontal = landscape, compactVertical = compactVert)
         val targetCollapsed = when {
             shouldCollapse -> true
             shouldExpand -> false
             else -> panelCollapsed
         }
-        clampControlBarPosition(bar, lp, collapsed = targetCollapsed)
+        clampControlBarPosition(bar, lp, collapsed = targetCollapsed, explicitLandscape = landscape)
 
         if (shouldCollapse && !panelCollapsed) {
-            Log.i(TAG, "Landscape detected (${sw}x${sh}), auto-collapsing floating sidebar")
+            Log.i(TAG, "Landscape detected (${sw}x${sh}), auto-collapsing horizontal floating bar")
             setPanelCollapsed(true)
         } else if (shouldExpand && panelCollapsed) {
-            Log.i(TAG, "Portrait restored (${sw}x${sh}), auto-expanding floating sidebar")
+            Log.i(TAG, "Portrait restored (${sw}x${sh}), auto-expanding vertical floating bar")
             setPanelCollapsed(false)
+        } else {
+            // Refresh fold chevron direction (< / > vs ^ / v) even if collapse state didn't toggle
+            foldBtn?.updateVisual(
+                icon = foldToggleIcon(panelCollapsed, horizontal = landscape),
+                text = if (panelCollapsed) "展开" else "折叠"
+            )
         }
     }
+
+    private fun foldToggleIcon(collapsed: Boolean, horizontal: Boolean = railHorizontalMode): SidebarIconType =
+        if (horizontal) {
+            if (collapsed) SidebarIconType.UNFOLD_RIGHT else SidebarIconType.FOLD_LEFT
+        } else {
+            if (collapsed) SidebarIconType.UNFOLD_DOWN else SidebarIconType.FOLD_UP
+        }
 
     private fun isCompactSidebarMode(screenHeightPx: Int): Boolean {
         val density = service.resources.displayMetrics.density.coerceAtLeast(1f)
         return isCompactHeightDp(screenHeightPx / density)
     }
 
-    private fun applyControlBarDensity(compact: Boolean, force: Boolean = false) {
+    private fun applyControlBarLayout(horizontal: Boolean, compactVertical: Boolean, force: Boolean = false) {
         val rail = controlBarRail ?: return
-        if (!force && railCompactMode == compact) return
-        railCompactMode = compact
-        val spec = sidebarSpec(compact)
+        if (!force && railHorizontalMode == horizontal && railCompactMode == compactVertical) return
+        railHorizontalMode = horizontal
+        railCompactMode = compactVertical
+        val spec = sidebarSpec(horizontal = horizontal, compactVertical = compactVertical)
+
+        rail.orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        rail.gravity = if (horizontal) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
+        middleToolsContainer?.let { box ->
+            box.orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            box.gravity = if (horizontal) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
+        }
 
         rail.background = UiKit.gradientPillBg(
             0xF0131D32.toInt(),
@@ -314,38 +337,57 @@ class OverlayController(
         val padPx = UiKit.dp(service, spec.railPadDp)
         rail.setPadding(padPx, padPx, padPx, padPx)
 
-        val btnWPx = UiKit.dp(service, spec.btnWDp)
+        val topBtnWPx = UiKit.dp(service, spec.topBtnWDp)
         val topBtnHPx = UiKit.dp(service, spec.topBtnHDp)
+        val btnWPx = UiKit.dp(service, spec.btnWDp)
         val btnHPx = UiKit.dp(service, spec.btnHDp)
+        val foldBtnWPx = UiKit.dp(service, spec.foldBtnWDp)
         val foldBtnHPx = UiKit.dp(service, spec.foldBtnHDp)
 
+        fun itemLp(w: Int, h: Int, leadDp: Int): LinearLayout.LayoutParams =
+            LinearLayout.LayoutParams(w, h).apply {
+                if (leadDp > 0) {
+                    if (horizontal) marginStart = UiKit.dp(service, leadDp)
+                    else topMargin = UiKit.dp(service, leadDp)
+                }
+            }
+
         playStopBtn?.let { btn ->
-            btn.layoutParams = LinearLayout.LayoutParams(btnWPx, topBtnHPx)
+            btn.layoutParams = itemLp(topBtnWPx, topBtnHPx, 0)
             btn.invalidate()
         }
         stopResetBtn?.let { btn ->
-            btn.layoutParams = LinearLayout.LayoutParams(btnWPx, btnHPx).apply {
-                topMargin = UiKit.dp(service, spec.stopResetMarginDp)
-            }
+            btn.layoutParams = itemLp(btnWPx, btnHPx, spec.stopResetMarginDp)
             btn.invalidate()
         }
         middleItemButtons.forEachIndexed { idx, btn ->
-            btn.layoutParams = LinearLayout.LayoutParams(btnWPx, btnHPx).apply {
-                topMargin = UiKit.dp(service, if (idx == 0) spec.firstMiddleMarginDp else spec.itemMarginDp)
-            }
+            val lead = if (idx == 0) spec.firstMiddleMarginDp else spec.itemMarginDp
+            btn.layoutParams = itemLp(btnWPx, btnHPx, lead)
             btn.invalidate()
         }
-        foldDividerView?.layoutParams = LinearLayout.LayoutParams(
-            (btnWPx - UiKit.dp(service, if (compact) 10 else 14)).coerceAtLeast(UiKit.dp(service, 16)),
-            UiKit.dp(service, 1).coerceAtLeast(1)
-        ).apply {
-            topMargin = UiKit.dp(service, spec.dividerTopDp)
-            bottomMargin = UiKit.dp(service, spec.dividerBotDp)
+        foldDividerView?.layoutParams = if (horizontal) {
+            LinearLayout.LayoutParams(
+                UiKit.dp(service, 1).coerceAtLeast(1),
+                (btnHPx - UiKit.dp(service, 16)).coerceAtLeast(UiKit.dp(service, 18))
+            ).apply {
+                marginStart = UiKit.dp(service, spec.dividerLeadDp)
+                marginEnd = UiKit.dp(service, spec.dividerTrailDp)
+            }
+        } else {
+            LinearLayout.LayoutParams(
+                (btnWPx - UiKit.dp(service, if (compactVertical) 10 else 14)).coerceAtLeast(UiKit.dp(service, 16)),
+                UiKit.dp(service, 1).coerceAtLeast(1)
+            ).apply {
+                topMargin = UiKit.dp(service, spec.dividerLeadDp)
+                bottomMargin = UiKit.dp(service, spec.dividerTrailDp)
+            }
         }
         foldBtn?.let { btn ->
-            btn.layoutParams = LinearLayout.LayoutParams(btnWPx, foldBtnHPx).apply {
-                topMargin = UiKit.dp(service, spec.foldTopMarginDp)
-            }
+            btn.layoutParams = itemLp(foldBtnWPx, foldBtnHPx, spec.foldMarginDp)
+            btn.updateVisual(
+                icon = foldToggleIcon(panelCollapsed, horizontal = horizontal),
+                text = if (panelCollapsed) "展开" else "折叠"
+            )
             btn.invalidate()
         }
         rail.requestLayout()
@@ -354,15 +396,17 @@ class OverlayController(
     private fun clampControlBarPosition(
         bar: View,
         lp: WindowManager.LayoutParams,
-        collapsed: Boolean = panelCollapsed
+        collapsed: Boolean = panelCollapsed,
+        explicitLandscape: Boolean? = null
     ) {
         val (sw, sh) = TaskStore.screenSize(service)
-        val compact = isCompactSidebarMode(sh)
-        applyControlBarDensity(compact)
-        val spec = sidebarSpec(compact)
-        val barWPx = UiKit.dp(service, spec.totalWidthDp)
+        val horizontal = explicitLandscape ?: isLandscapeScreen()
+        val compactVert = !horizontal && isCompactSidebarMode(sh)
+        applyControlBarLayout(horizontal = horizontal, compactVertical = compactVert)
+        val spec = sidebarSpec(horizontal = horizontal, compactVertical = compactVert)
+        val barWPx = UiKit.dp(service, spec.estimatedWidthDp(collapsed = collapsed, paused = paused))
         val barHPx = UiKit.dp(service, spec.estimatedHeightDp(collapsed = collapsed, paused = paused))
-        val marginX = UiKit.dp(service, 4)
+        val marginX = UiKit.dp(service, 6)
         val marginY = UiKit.dp(service, 8)
         val maxX = (sw - barWPx - marginX).coerceAtLeast(marginX)
         val maxY = (sh - barHPx - marginY).coerceAtLeast(marginY)
@@ -580,6 +624,7 @@ class OverlayController(
         middleItemButtons = emptyList()
         foldDividerView = null
         railCompactMode = false
+        railHorizontalMode = false
         panelCollapsed = false
         swipeLinesView?.let { safeRemove(it) }
         swipeLinesView = null
@@ -638,34 +683,26 @@ class OverlayController(
     @SuppressLint("ClickableViewAccessibility")
     private fun attachControlBar(): Boolean {
         val ctx = uiContext()
-        val (_, sh) = TaskStore.screenSize(service)
-        val compactLandscape = isCompactSidebarMode(sh)
-        railCompactMode = compactLandscape
-        val spec = sidebarSpec(compactLandscape)
+        val (sw, sh) = TaskStore.screenSize(service)
+        val horizontal = isLandscapeScreen()
+        val compactVert = !horizontal && isCompactSidebarMode(sh)
+        railHorizontalMode = horizontal
+        railCompactMode = compactVert
+        val spec = sidebarSpec(horizontal = horizontal, compactVertical = compactVert)
 
         val rail = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            // Exact Apple concentric corners: outer radius = inner squircle radius + rail padding (14+6=20dp, 11+4=15dp)
-            background = UiKit.gradientPillBg(
-                0xF0131D32.toInt(),
-                0xEB0B1222.toInt(),
-                UiKit.dpF(service, spec.outerCornerDp),
-                UiKit.dp(service, 1),
-                0x3EFFFFFF
-            )
-            val p = UiKit.dp(service, spec.railPadDp)
-            setPadding(p, p, p, p)
+            orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = if (horizontal) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
             layoutTransition = LayoutTransition().apply {
                 setDuration(180L)
             }
         }
         controlBarRail = rail
 
-        val btnW = UiKit.dp(service, spec.btnWDp)
         val btnH = UiKit.dp(service, spec.btnHDp)
         val topBtnH = UiKit.dp(service, spec.topBtnHDp)
 
+        val estRailW = UiKit.dp(service, spec.estimatedWidthDp(collapsed = false, paused = false))
         val estRailH = UiKit.dp(service, spec.estimatedHeightDp(collapsed = false, paused = false))
         val lp = baseScreenParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -673,8 +710,16 @@ class OverlayController(
             touchable = true,
             fullscreen = false
         ).apply {
-            x = UiKit.dp(service, 8)
-            y = ((sh - estRailH) / 2).coerceIn(UiKit.dp(service, 8), (sh - estRailH - UiKit.dp(service, 8)).coerceAtLeast(UiKit.dp(service, 8)))
+            x = if (horizontal) {
+                UiKit.dp(service, 14).coerceAtMost((sw - estRailW - UiKit.dp(service, 6)).coerceAtLeast(UiKit.dp(service, 6)))
+            } else {
+                UiKit.dp(service, 8)
+            }
+            y = if (horizontal) {
+                (sh * 0.34f).roundToInt().coerceIn(UiKit.dp(service, 10), (sh - estRailH - UiKit.dp(service, 10)).coerceAtLeast(UiKit.dp(service, 10)))
+            } else {
+                ((sh - estRailH) / 2).coerceIn(UiKit.dp(service, 8), (sh - estRailH - UiKit.dp(service, 8)).coerceAtLeast(UiKit.dp(service, 8)))
+            }
         }
 
         fun makeItem(
@@ -691,9 +736,7 @@ class OverlayController(
             label = label,
             tileBgColor = bg
         ).apply {
-            layoutParams = LinearLayout.LayoutParams(btnW, heightPx).apply {
-                if (topMarginDp > 0) topMargin = UiKit.dp(service, topMarginDp)
-            }
+            layoutParams = LinearLayout.LayoutParams(UiKit.dp(service, spec.btnWDp), heightPx)
             makeDraggable(this, rail, lp, onClick = onClick, onLongClick = onLongClick)
         }
 
@@ -864,13 +907,6 @@ class OverlayController(
 
         val foldDivider = View(service).apply {
             setBackgroundColor(0x26FFFFFF)
-            layoutParams = LinearLayout.LayoutParams(
-                (btnW - UiKit.dp(service, if (compactLandscape) 10 else 14)).coerceAtLeast(UiKit.dp(service, 16)),
-                UiKit.dp(service, 1).coerceAtLeast(1)
-            ).apply {
-                topMargin = UiKit.dp(service, spec.dividerTopDp)
-                bottomMargin = UiKit.dp(service, spec.dividerBotDp)
-            }
         }
         foldDividerView = foldDivider
 
@@ -883,18 +919,15 @@ class OverlayController(
         middleBox.addView(saveExitBtn)
         middleBox.addView(foldDivider)
 
-        // 8. 折叠 / 展开 (Bottom subtle chevron toggle)
+        // 8. 折叠 / 展开 (Bottom/right subtle chevron toggle)
         val toggleFoldBtn = SidebarIconButton(
             context = service,
-            iconType = SidebarIconType.FOLD_UP,
+            iconType = foldToggleIcon(collapsed = false, horizontal = horizontal),
             label = "折叠",
             tileBgColor = Color.TRANSPARENT,
             iconColor = 0xD4E2E8F0.toInt(),
             labelColor = 0xC4CBD5E1.toInt()
         ).apply {
-            layoutParams = LinearLayout.LayoutParams(btnW, UiKit.dp(service, spec.foldBtnHDp)).apply {
-                topMargin = UiKit.dp(service, spec.foldTopMarginDp)
-            }
             makeDraggable(this, rail, lp, onClick = { setPanelCollapsed(!panelCollapsed) })
         }
         foldBtn = toggleFoldBtn
@@ -905,15 +938,19 @@ class OverlayController(
         rail.addView(toggleFoldBtn)
         makeDraggable(rail, rail, lp, onClick = null)
 
+        // Apply exact orientation (horizontal in landscape, vertical in portrait) & concentric sizing
+        applyControlBarLayout(horizontal = horizontal, compactVertical = compactVert, force = true)
+
         val (swNow, shNow) = TaskStore.screenSize(service)
-        val landscapeNow = isLandscapeScreen()
-        val startCollapsed = landscapeNow && TaskStore.loadSettings(service).autoCollapseOnLandscape
+        val startCollapsed = horizontal && TaskStore.loadSettings(service).autoCollapseOnLandscape
         if (startCollapsed) {
             panelCollapsed = true
             middleBox.visibility = View.GONE
-            toggleFoldBtn.updateVisual(icon = SidebarIconType.UNFOLD_DOWN, text = "展开")
+            toggleFoldBtn.updateVisual(icon = foldToggleIcon(collapsed = true, horizontal = horizontal), text = "展开")
             val collapsedH = UiKit.dp(service, spec.estimatedHeightDp(collapsed = true, paused = false))
-            lp.y = ((sh - collapsedH) / 2).coerceIn(UiKit.dp(service, 8), (sh - collapsedH - UiKit.dp(service, 8)).coerceAtLeast(UiKit.dp(service, 8)))
+            if (!horizontal) {
+                lp.y = ((sh - collapsedH) / 2).coerceIn(UiKit.dp(service, 8), (sh - collapsedH - UiKit.dp(service, 8)).coerceAtLeast(UiKit.dp(service, 8)))
+            }
         }
 
         rail.scaleX = 0.86f
@@ -940,7 +977,7 @@ class OverlayController(
             .start()
         controlBarView = rail
         controlBarParams = lp
-        lastObservedLandscape = landscapeNow
+        lastObservedLandscape = horizontal
         lastObservedWidth = swNow
         lastObservedHeight = shNow
         registerDisplayListener()
@@ -982,7 +1019,7 @@ class OverlayController(
             }
         }
         foldBtn?.updateVisual(
-            icon = if (collapsed) SidebarIconType.UNFOLD_DOWN else SidebarIconType.FOLD_UP,
+            icon = foldToggleIcon(collapsed),
             text = if (collapsed) "展开" else "折叠"
         )
     }
@@ -1011,7 +1048,7 @@ class OverlayController(
             text = if (markersVisible) "隐藏" else "显示"
         )
         foldBtn?.updateVisual(
-            icon = if (panelCollapsed) SidebarIconType.UNFOLD_DOWN else SidebarIconType.FOLD_UP,
+            icon = foldToggleIcon(panelCollapsed),
             text = if (panelCollapsed) "展开" else "折叠"
         )
     }
@@ -1974,6 +2011,7 @@ class OverlayController(
         middleItemButtons = emptyList()
         foldDividerView = null
         railCompactMode = false
+        railHorizontalMode = false
         panelCollapsed = false
         swipeLinesView?.visibility = View.GONE
     }
@@ -2380,31 +2418,49 @@ class OverlayController(
     }
 
     data class SidebarLayoutSpec(
+        val horizontal: Boolean,
         val railPadDp: Int,
         val outerCornerDp: Float,
         val innerCornerDp: Float,
-        val btnWDp: Int,
+        val topBtnWDp: Int,
         val topBtnHDp: Int,
+        val btnWDp: Int,
         val btnHDp: Int,
+        val foldBtnWDp: Int,
         val foldBtnHDp: Int,
         val stopResetMarginDp: Int,
         val firstMiddleMarginDp: Int,
         val itemMarginDp: Int,
-        val dividerTopDp: Int,
-        val dividerBotDp: Int,
-        val foldTopMarginDp: Int
+        val dividerLeadDp: Int,
+        val dividerTrailDp: Int,
+        val foldMarginDp: Int
     ) {
-        val totalWidthDp: Int
-            get() = btnWDp + railPadDp * 2
+        fun estimatedWidthDp(collapsed: Boolean, paused: Boolean): Int {
+            if (!horizontal) {
+                return maxOf(topBtnWDp, btnWDp, foldBtnWDp) + railPadDp * 2
+            }
+            var w = railPadDp * 2 + topBtnWDp + foldMarginDp + foldBtnWDp
+            if (paused) {
+                w += stopResetMarginDp + btnWDp
+            }
+            if (!collapsed) {
+                // 6 horizontal tool buttons + 1dp vertical hairline divider with lead/trail margins
+                w += firstMiddleMarginDp + btnWDp * 6 + itemMarginDp * 5 + dividerLeadDp + 1 + dividerTrailDp
+            }
+            return w
+        }
 
         fun estimatedHeightDp(collapsed: Boolean, paused: Boolean): Int {
-            var h = railPadDp * 2 + topBtnHDp + foldTopMarginDp + foldBtnHDp
+            if (horizontal) {
+                return maxOf(topBtnHDp, btnHDp, foldBtnHDp) + railPadDp * 2
+            }
+            var h = railPadDp * 2 + topBtnHDp + foldMarginDp + foldBtnHDp
             if (paused) {
                 h += stopResetMarginDp + btnHDp
             }
             if (!collapsed) {
-                // 6 middle tool buttons + 1dp hairline divider with top/bottom margins
-                h += firstMiddleMarginDp + btnHDp * 6 + itemMarginDp * 5 + dividerTopDp + 1 + dividerBotDp
+                // 6 vertical tool buttons + 1dp horizontal hairline divider with lead/trail margins
+                h += firstMiddleMarginDp + btnHDp * 6 + itemMarginDp * 5 + dividerLeadDp + 1 + dividerTrailDp
             }
             return h
         }
@@ -2417,40 +2473,70 @@ class OverlayController(
 
         fun isCompactHeightDp(screenHeightDp: Float): Boolean = screenHeightDp < 520f
 
-        fun sidebarSpec(compact: Boolean): SidebarLayoutSpec = if (compact) {
-            // Compact landscape rail: ~298dp expanded (334dp paused) — fits cleanly even on 360dp short landscape phones!
-            SidebarLayoutSpec(
-                railPadDp = 4,
-                outerCornerDp = 15f,
-                innerCornerDp = 11f,
-                btnWDp = 46,
-                topBtnHDp = 42,
-                btnHDp = 34,
-                foldBtnHDp = 30,
-                stopResetMarginDp = 2,
-                firstMiddleMarginDp = 3,
-                itemMarginDp = 1,
-                dividerTopDp = 2,
-                dividerBotDp = 1,
-                foldTopMarginDp = 1
-            )
-        } else {
-            // Full Apple Liquid Glass portrait/tablet rail: ~431dp expanded
-            SidebarLayoutSpec(
-                railPadDp = 6,
-                outerCornerDp = 20f,
-                innerCornerDp = 14f,
-                btnWDp = 56,
-                topBtnHDp = 54,
-                btnHDp = 46,
-                foldBtnHDp = 38,
-                stopResetMarginDp = 3,
-                firstMiddleMarginDp = 7,
-                itemMarginDp = 2,
-                dividerTopDp = 5,
-                dividerBotDp = 3,
-                foldTopMarginDp = 1
-            )
+        fun sidebarSpec(horizontal: Boolean, compactVertical: Boolean = false): SidebarLayoutSpec = when {
+            horizontal -> {
+                // Sleek Horizontal Landscape Liquid Glass dock: 56dp tall, 104dp collapsed ([启动][> 展开]), 413dp expanded!
+                SidebarLayoutSpec(
+                    horizontal = true,
+                    railPadDp = 5,
+                    outerCornerDp = 17f,
+                    innerCornerDp = 12f,
+                    topBtnWDp = 50,
+                    topBtnHDp = 46,
+                    btnWDp = 48,
+                    btnHDp = 46,
+                    foldBtnWDp = 42,
+                    foldBtnHDp = 46,
+                    stopResetMarginDp = 3,
+                    firstMiddleMarginDp = 5,
+                    itemMarginDp = 2,
+                    dividerLeadDp = 3,
+                    dividerTrailDp = 2,
+                    foldMarginDp = 2
+                )
+            }
+            compactVertical -> {
+                // Compact vertical fallback for unusually short portrait/split windows (~298dp tall)
+                SidebarLayoutSpec(
+                    horizontal = false,
+                    railPadDp = 4,
+                    outerCornerDp = 15f,
+                    innerCornerDp = 11f,
+                    topBtnWDp = 46,
+                    topBtnHDp = 42,
+                    btnWDp = 46,
+                    btnHDp = 34,
+                    foldBtnWDp = 46,
+                    foldBtnHDp = 30,
+                    stopResetMarginDp = 2,
+                    firstMiddleMarginDp = 3,
+                    itemMarginDp = 1,
+                    dividerLeadDp = 2,
+                    dividerTrailDp = 1,
+                    foldMarginDp = 1
+                )
+            }
+            else -> {
+                // Full Apple Liquid Glass portrait vertical rail (~431dp tall)
+                SidebarLayoutSpec(
+                    horizontal = false,
+                    railPadDp = 6,
+                    outerCornerDp = 20f,
+                    innerCornerDp = 14f,
+                    topBtnWDp = 56,
+                    topBtnHDp = 54,
+                    btnWDp = 56,
+                    btnHDp = 46,
+                    foldBtnWDp = 56,
+                    foldBtnHDp = 38,
+                    stopResetMarginDp = 3,
+                    firstMiddleMarginDp = 7,
+                    itemMarginDp = 2,
+                    dividerLeadDp = 5,
+                    dividerTrailDp = 3,
+                    foldMarginDp = 1
+                )
+            }
         }
 
         private fun recordAttachedWindow(view: View, manager: WindowManager) {

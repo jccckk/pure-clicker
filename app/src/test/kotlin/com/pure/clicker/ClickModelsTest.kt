@@ -163,27 +163,32 @@ class ClickModelsTest {
     }
 
     @Test
-    fun sidebarLayoutFitsCompactLandscapeAndMaintainsConcentricCorners() {
-        // OnePlus landscape height (1264px / 2.975 density = 424.9dp) and small 360dp phones trigger compact mode
+    fun sidebarLayoutFitsLandscapeHorizontalAndPortraitVerticalWithConcentricCorners() {
         assertTrue(OverlayController.isCompactHeightDp(424.9f))
         assertTrue(OverlayController.isCompactHeightDp(360f))
         assertFalse(OverlayController.isCompactHeightDp(600f))
 
-        val compact = OverlayController.sidebarSpec(compact = true)
-        val normal = OverlayController.sidebarSpec(compact = false)
+        val horiz = OverlayController.sidebarSpec(horizontal = true)
+        val compactVert = OverlayController.sidebarSpec(horizontal = false, compactVertical = true)
+        val portraitVert = OverlayController.sidebarSpec(horizontal = false, compactVertical = false)
 
-        // Exact Apple concentricity: outer radius == inner squircle radius + rail padding
-        assertEquals(compact.innerCornerDp + compact.railPadDp, compact.outerCornerDp, 0.01f)
-        assertEquals(normal.innerCornerDp + normal.railPadDp, normal.outerCornerDp, 0.01f)
+        // Exact Apple concentricity across all 3 modes: outer radius == inner squircle radius + rail padding
+        assertEquals(horiz.innerCornerDp + horiz.railPadDp, horiz.outerCornerDp, 0.01f)
+        assertEquals(compactVert.innerCornerDp + compactVert.railPadDp, compactVert.outerCornerDp, 0.01f)
+        assertEquals(portraitVert.innerCornerDp + portraitVert.railPadDp, portraitVert.outerCornerDp, 0.01f)
 
-        // Compact expanded rail (even paused with extra 停止 button) must fit comfortably inside 360dp landscape height
-        val compactExpanded = compact.estimatedHeightDp(collapsed = false, paused = false)
-        val compactPaused = compact.estimatedHeightDp(collapsed = false, paused = true)
-        assertTrue("compactExpanded=$compactExpanded should be <= 320dp", compactExpanded <= 320)
-        assertTrue("compactPaused=$compactPaused should fit 360dp with margin", compactPaused <= 344)
+        // Horizontal landscape bar: slim ~56dp height, ~104dp collapsed ([启动][> 展开]), fits comfortably on 640dp+ wide screens
+        assertEquals(56, horiz.estimatedHeightDp(collapsed = false, paused = false))
+        assertEquals(56, horiz.estimatedHeightDp(collapsed = true, paused = false))
+        val horizCollapsedW = horiz.estimatedWidthDp(collapsed = true, paused = false)
+        val horizExpandedW = horiz.estimatedWidthDp(collapsed = false, paused = false)
+        val horizPausedW = horiz.estimatedWidthDp(collapsed = false, paused = true)
+        assertTrue("horizCollapsedW=$horizCollapsedW should be <= 120dp", horizCollapsedW <= 120)
+        assertTrue("horizExpandedW=$horizExpandedW should fit 640dp landscape width", horizExpandedW <= 440)
+        assertTrue("horizPausedW=$horizPausedW should fit 640dp landscape width", horizPausedW <= 490)
 
-        // Normal portrait rail must fit comfortably inside 520dp+ screens
-        val normalExpanded = normal.estimatedHeightDp(collapsed = false, paused = false)
-        assertTrue("normalExpanded=$normalExpanded should be <= 460dp", normalExpanded <= 460)
+        // Compact vertical fallback & normal portrait rail
+        assertTrue(compactVert.estimatedHeightDp(collapsed = false, paused = false) <= 320)
+        assertTrue(portraitVert.estimatedHeightDp(collapsed = false, paused = false) <= 460)
     }
 }
