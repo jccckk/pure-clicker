@@ -187,6 +187,12 @@ class ClickerAccessibilityService : AccessibilityService() {
     val isTaskPaused: Boolean
         get() = ::engine.isInitialized && engine.isPaused
 
+    val currentLoopNumber: Int
+        get() = if (::engine.isInitialized) engine.activeLoopCount else 0
+
+    val currentDispatchedTotal: Long
+        get() = if (::engine.isInitialized) engine.activeTotalDispatched else 0L
+
     val isOverlayShowing: Boolean
         get() = ::overlayController.isInitialized && overlayController.isShowing
 

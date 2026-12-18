@@ -56,6 +56,12 @@ class GestureEngine(
     val isActive: Boolean
         get() = state != EngineState.IDLE
 
+    val activeLoopCount: Int
+        get() = currentLoop
+
+    val activeTotalDispatched: Long
+        get() = totalDispatched
+
     fun start(task: ClickTask, globalSettings: GlobalSettings): Boolean {
         if (task.actions.isEmpty()) {
             listener.onError("任务没有任何动作，请先添加动作点")

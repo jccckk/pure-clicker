@@ -1,14 +1,24 @@
 package com.pure.clicker
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -22,25 +32,35 @@ import com.pure.clicker.model.ClickAction
 import com.pure.clicker.model.ClickTask
 import com.pure.clicker.model.Point2D
 import com.pure.clicker.service.ClickerAccessibilityService
+import com.pure.clicker.ui.AppleIconType
+import com.pure.clicker.ui.AppleIconView
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.InputBounds
 import org.json.JSONObject
+import kotlin.math.abs
 
 class TaskEditorActivity : Activity() {
 
     private lateinit var task: ClickTask
     private lateinit var etName: EditText
     private lateinit var etLoop: EditText
-    private lateinit var stepsContainer: LinearLayout
+    private lateinit var tvLoopUnit: TextView
+    private lateinit var tvStepCount: TextView
+    private lateinit var stepsContainer: TimelineStepsLayout
+    private lateinit var mainScroll: ScrollView
     private var initialSnapshot: String = ""
     private var isNewTask: Boolean = false
     private var backCallback: Any? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UiKit.applySystemBarAppearance(this, lightBars = true, barColor = UiKit.IOS_BG)
+
         val taskId = intent.getStringExtra(EXTRA_TASK_ID)
         val settings = TaskStore.loadSettings(this)
         val (curW, curH) = TaskStore.screenSize(this)
+        val isLandscape = curW > curH
+
         val savedJson = savedInstanceState?.getString(STATE_TASK_JSON)
         val restoredTask = savedJson?.let { runCatching { ClickTask.fromJson(JSONObject(it)) }.getOrNull() }
         if (restoredTask != null) {
@@ -51,7 +71,7 @@ class TaskEditorActivity : Activity() {
         } else {
             val existing = if (taskId != null) TaskStore.getTask(this, taskId)?.deepCopy() else null
             isNewTask = existing == null
-            task = existing ?: ClickTask(name = "自定义任务", loopCount = settings.defaultLoopCount, refWidth = curW, refHeight = curH)
+            task = existing ?: ClickTask(name = "自定义方案", loopCount = settings.defaultLoopCount, refWidth = curW, refHeight = curH)
             initialSnapshot = buildContentSnapshot(task.name, task.loopCount.toString(), task.actions)
         }
         val restoredNameText = savedInstanceState?.getString(STATE_NAME_TEXT) ?: task.name
@@ -64,90 +84,279 @@ class TaskEditorActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             isFocusableInTouchMode = true
-            setBackgroundColor(UiKit.BG_PRIMARY)
+            setBackgroundColor(UiKit.IOS_BG)
         }
-        UiKit.applySystemBarPadding(root, extraHorizDp = 14, extraTopDp = 10, extraBottomDp = 14)
+        UiKit.applySystemBarPadding(
+            root,
+            extraHorizDp = if (isLandscape) 20 else 16,
+            extraTopDp = if (isLandscape) 6 else 10,
+            extraBottomDp = if (isLandscape) 10 else 16
+        )
 
-        val header = LinearLayout(this).apply {
+        val columnWidth = if (isLandscape) {
+            (curW * 0.78f).toInt().coerceIn(UiKit.dp(this, 480).coerceAtMost(curW - UiKit.dp(this, 40)), UiKit.dp(this, 700))
+        } else {
+            LinearLayout.LayoutParams.MATCH_PARENT
+        }
+
+        // 1. Apple Navigation Bar (< circular white button ... blue ✓ circle button)
+        val navRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, UiKit.dp(this@TaskEditorActivity, 10))
+            layoutParams = LinearLayout.LayoutParams(columnWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
-        val backBtn = UiKit.makePillButton(this, "← 返回", UiKit.BG_SURFACE, textSizeSp = 12f, padH = 10, padV = 6) {
+        val backCircle = UiKit.makeIosCircleButton(
+            context = this,
+            icon = AppleIconType.CHEVRON_LEFT,
+            sizeDp = 38,
+            iconDp = 19,
+            fillColor = UiKit.IOS_CARD,
+            iconColor = UiKit.IOS_TEXT_PRIMARY,
+            strokeColor = 0xFFE6ECF5.toInt(),
+            elevationDp = 4f
+        ) {
             handleBackRequest()
         }
-        val titleTv = TextView(this).apply {
-            text = "编辑任务流程"
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(UiKit.TEXT_PRIMARY)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = UiKit.dp(this@TaskEditorActivity, 10)
-            }
+        val navSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }
-        val saveBtn = UiKit.makePillButton(this, "保存", UiKit.ACCENT_GREEN, textSizeSp = 12f, padH = 12, padV = 6) {
+        val saveCircle = UiKit.makeIosCircleButton(
+            context = this,
+            icon = AppleIconType.CHECK,
+            sizeDp = 38,
+            iconDp = 19,
+            fillColor = UiKit.IOS_BLUE,
+            iconColor = Color.WHITE,
+            strokeColor = Color.TRANSPARENT,
+            elevationDp = 6f
+        ) {
             if (persistTask()) {
-                Toast.makeText(this, "任务已保存", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "方案已保存", Toast.LENGTH_SHORT).show()
                 finish()
             }
         }
-        header.addView(backBtn)
-        header.addView(titleTv)
-        header.addView(saveBtn)
+        navRow.addView(backCircle)
+        navRow.addView(navSpacer)
+        navRow.addView(saveCircle)
 
-        // Task metadata card
-        val metaCard = UiKit.makeCard(this, padDp = 12)
-        UiKit.makeNumberInputRow(this, "任务名称", restoredNameText, "输入任务名称", isNumber = false).let {
-            metaCard.addView(it.first); etName = it.second
-        }
-        UiKit.makeNumberInputRow(this, "总循环次数 (0=无限, ≤999999)", restoredLoopText).let {
-            metaCard.addView(it.first); etLoop = it.second
+        // Large Apple Header Title ("编辑方案")
+        val largeTitle = TextView(this).apply {
+            text = "编辑方案"
+            textSize = if (isLandscape) 23f else 28f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_TEXT_PRIMARY)
+            letterSpacing = -0.02f
+            setPadding(UiKit.dp(this@TaskEditorActivity, 2), UiKit.dp(this@TaskEditorActivity, if (isLandscape) 4 else 10), 0, UiKit.dp(this@TaskEditorActivity, if (isLandscape) 8 else 14))
+            layoutParams = LinearLayout.LayoutParams(columnWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
-        // Resolution mismatch helper banner (allows 1-tap proportional scaling across screens/orientations)
+        val contentCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, UiKit.dp(this@TaskEditorActivity, 14))
+        }
+
+        // 2. Inset Grouped Metadata Card (方案名称 + 循环次数 with Apple UIStepper)
+        val metaCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 0, padV = 2, elevationDp = 4f)
+
+        val (nameRow, nameEt) = UiKit.makeIosFormRow(
+            this, "方案名称", restoredNameText, "输入方案名称", isNumber = false, compact = isLandscape
+        )
+        etName = nameEt
+        metaCard.addView(nameRow)
+        metaCard.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
+
+        // Loop row with inline EditText + unit label + Apple UIStepper [ − | + ]
+        val loopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val pv = UiKit.dp(this@TaskEditorActivity, if (isLandscape) 8 else 11)
+            setPadding(UiKit.dp(this@TaskEditorActivity, 16), pv, UiKit.dp(this@TaskEditorActivity, 14), pv)
+        }
+        loopRow.addView(TextView(this).apply {
+            text = "循环次数"
+            textSize = if (isLandscape) 13.5f else 15f
+            setTextColor(UiKit.IOS_TEXT_PRIMARY)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+
+        etLoop = EditText(this).apply {
+            setText(restoredLoopText)
+            hint = "0"
+            textSize = if (isLandscape) 14f else 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setTextColor(UiKit.IOS_TEXT_PRIMARY)
+            setHintTextColor(UiKit.IOS_TEXT_TERTIARY)
+            background = null
+            inputType = InputType.TYPE_CLASS_NUMBER
+            UiKit.applyInlineImeFlags(this, singleLine = true)
+            minWidth = UiKit.dp(this@TaskEditorActivity, 44)
+            setPadding(UiKit.dp(this@TaskEditorActivity, 6), UiKit.dp(this@TaskEditorActivity, 2), UiKit.dp(this@TaskEditorActivity, 2), UiKit.dp(this@TaskEditorActivity, 2))
+        }
+        tvLoopUnit = TextView(this).apply {
+            textSize = 13f
+            setTextColor(UiKit.IOS_TEXT_SECONDARY)
+            setPadding(UiKit.dp(this@TaskEditorActivity, 2), 0, UiKit.dp(this@TaskEditorActivity, 10), 0)
+        }
+        fun refreshLoopUnitLabel() {
+            val s = etLoop.text.toString().trim()
+            tvLoopUnit.text = if (s == "0" || s.isEmpty()) "无限" else "次"
+        }
+        refreshLoopUnitLabel()
+        etLoop.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                etLoop.error = null
+                refreshLoopUnitLabel()
+            }
+        })
+
+        // Apple UIStepper capsule [ − | + ]
+        val stepper = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiKit.roundedBg(UiKit.IOS_CARD_TINT, UiKit.dpF(this@TaskEditorActivity, 16f), UiKit.dp(this@TaskEditorActivity, 1), UiKit.IOS_SEPARATOR)
+        }
+        fun stepperBtn(symbol: String, delta: Int): TextView = TextView(this).apply {
+            text = symbol
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_TEXT_PRIMARY)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(UiKit.dp(this@TaskEditorActivity, 38), UiKit.dp(this@TaskEditorActivity, 32))
+            UiKit.attachPressBounce(this, pressedScale = 0.88f)
+            setOnClickListener {
+                val parsed = InputBounds.parseClampedInt(etLoop.text.toString(), 0, InputBounds.MAX_LOOP_COUNT, 0)
+                val next = (parsed.value + delta).coerceIn(0, InputBounds.MAX_LOOP_COUNT)
+                etLoop.setText(next.toString())
+                etLoop.setSelection(etLoop.text.length)
+            }
+        }
+        val stepDiv = View(this).apply {
+            setBackgroundColor(0xFFDDE3EC.toInt())
+            layoutParams = LinearLayout.LayoutParams(UiKit.dp(this@TaskEditorActivity, 1), UiKit.dp(this@TaskEditorActivity, 16))
+        }
+        stepper.addView(stepperBtn("−", -1))
+        stepper.addView(stepDiv)
+        stepper.addView(stepperBtn("+", 1))
+
+        loopRow.addView(etLoop)
+        loopRow.addView(tvLoopUnit)
+        loopRow.addView(stepper)
+        metaCard.addView(loopRow)
+
+        // Optional resolution mismatch banner inside card
         if (task.refWidth > 0 && task.refHeight > 0 && (task.refWidth != curW || task.refHeight != curH)) {
+            metaCard.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
             val scaleRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, UiKit.dp(this@TaskEditorActivity, 6), 0, 0)
+                setPadding(UiKit.dp(this@TaskEditorActivity, 16), UiKit.dp(this@TaskEditorActivity, 10), UiKit.dp(this@TaskEditorActivity, 14), UiKit.dp(this@TaskEditorActivity, 10))
             }
             val scaleHint = TextView(this).apply {
-                text = "基准分辨率 ${task.refWidth}×${task.refHeight}（当前 ${curW}×${curH}）"
-                textSize = 11.5f
-                setTextColor(0xFFFCD34D.toInt())
+                text = "基准 ${task.refWidth}×${task.refHeight}（当前 ${curW}×${curH}）"
+                textSize = 12f
+                setTextColor(UiKit.IOS_ORANGE)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val scaleBtn = UiKit.makePillButton(this, "按比例适配当前屏", UiKit.ACCENT_BLUE, Color.WHITE, 11f, 10, 5) {
-                task = task.scaledTo(curW, curH)
-                renderSteps()
-                scaleHint.text = "✓ 已按比例换算至 ${curW}×${curH}（请点击保存）"
-                scaleHint.setTextColor(0xFF6EE7B7.toInt())
-                Toast.makeText(this, "已按比例换算所有步骤坐标至 ${curW}×${curH}", Toast.LENGTH_SHORT).show()
+            val scaleBtn = TextView(this).apply {
+                text = "按比例适配"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.IOS_BLUE)
+                background = UiKit.roundedBg(UiKit.IOS_BLUE_LIGHT, UiKit.dpF(this@TaskEditorActivity, 12f))
+                setPadding(UiKit.dp(this@TaskEditorActivity, 10), UiKit.dp(this@TaskEditorActivity, 5), UiKit.dp(this@TaskEditorActivity, 10), UiKit.dp(this@TaskEditorActivity, 5))
+                UiKit.attachPressBounce(this, pressedScale = 0.92f)
+                setOnClickListener {
+                    task = task.scaledTo(curW, curH)
+                    renderSteps()
+                    scaleHint.text = "✓ 已按比例换算至 ${curW}×${curH}（点击 ✓ 保存）"
+                    scaleHint.setTextColor(UiKit.IOS_GREEN)
+                    Toast.makeText(this@TaskEditorActivity, "已按比例换算所有步骤坐标至 ${curW}×${curH}", Toast.LENGTH_SHORT).show()
+                }
             }
             scaleRow.addView(scaleHint)
             scaleRow.addView(scaleBtn)
             metaCard.addView(scaleRow)
         }
 
-        // Action buttons row
-        val actionBar = LinearLayout(this).apply {
+        // 3. Section Header: 动作顺序   共 N 步
+        val seqHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, UiKit.dp(this@TaskEditorActivity, 10), 0, UiKit.dp(this@TaskEditorActivity, 8))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(UiKit.dp(this@TaskEditorActivity, 4), UiKit.dp(this@TaskEditorActivity, if (isLandscape) 12 else 18), UiKit.dp(this@TaskEditorActivity, 4), UiKit.dp(this@TaskEditorActivity, 8))
         }
-        val addStepBtn = UiKit.makePillButton(this, "＋ 添加动作", UiKit.ACCENT_BLUE, textSizeSp = 13f) {
-            showAddStepDialog()
-        }.apply {
+        seqHeader.addView(TextView(this).apply {
+            text = "动作顺序"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_TEXT_PRIMARY)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        tvStepCount = TextView(this).apply {
+            text = "共 ${task.actions.size} 步"
+            textSize = 13f
+            setTextColor(UiKit.IOS_TEXT_SECONDARY)
         }
-        val launchOverlayBtn = UiKit.makePillButton(this, "🚀 保存并启动浮窗", UiKit.ACCENT_CYAN, textSizeSp = 13f) {
+        seqHeader.addView(tvStepCount)
+
+        // 4. Unified White Timeline Card containing steps + "+ 添加动作"
+        val stepsCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 0, padV = 4, elevationDp = 4f)
+        stepsContainer = TimelineStepsLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        stepsCard.addView(stepsContainer)
+        stepsCard.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
+
+        val addStepRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(UiKit.dp(this@TaskEditorActivity, 16), UiKit.dp(this@TaskEditorActivity, 14), UiKit.dp(this@TaskEditorActivity, 16), UiKit.dp(this@TaskEditorActivity, 14))
+            val plusIv = AppleIconView(this@TaskEditorActivity, AppleIconType.PLUS, UiKit.IOS_BLUE, 2.2f)
+            addView(plusIv, LinearLayout.LayoutParams(UiKit.dp(this@TaskEditorActivity, 18), UiKit.dp(this@TaskEditorActivity, 18)).apply {
+                marginEnd = UiKit.dp(this@TaskEditorActivity, 10)
+            })
+            addView(TextView(this@TaskEditorActivity).apply {
+                text = "添加动作"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.IOS_BLUE)
+            })
+            UiKit.attachPressBounce(this, pressedScale = 0.97f)
+            setOnClickListener { showAddStepDialog() }
+        }
+        stepsCard.addView(addStepRow)
+
+        val footnote = TextView(this).apply {
+            text = "拖动右侧手柄调整顺序 · 点击步骤可编辑参数或删除"
+            textSize = 12f
+            setTextColor(UiKit.IOS_TEXT_SECONDARY)
+            setPadding(UiKit.dp(this@TaskEditorActivity, 6), UiKit.dp(this@TaskEditorActivity, 10), 0, 0)
+        }
+
+        contentCol.addView(metaCard)
+        contentCol.addView(seqHeader)
+        contentCol.addView(stepsCard)
+        contentCol.addView(footnote)
+
+        mainScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(columnWidth, 0, 1f)
+            addView(contentCol)
+        }
+
+        // 5. Bottom Full-Width Apple Blue Gradient Pill CTA ("▶ 试运行")
+        val launchOverlayCta = UiKit.makeIosPrimaryCta(this, "试运行", AppleIconType.PLAY) {
             val (sw, sh) = TaskStore.screenSize(this)
             val boundsErr = GestureEngine.validateTaskBounds(task, sw, sh)
             if (boundsErr != null) {
                 Toast.makeText(this, boundsErr, Toast.LENGTH_LONG).show()
-                return@makePillButton
+                return@makeIosPrimaryCta
             }
-            if (!persistTask()) return@makePillButton
+            if (!persistTask()) return@makeIosPrimaryCta
             val svc = ClickerAccessibilityService.instance
             if (svc == null) {
                 Toast.makeText(this, "已保存并设为当前方案，但尚未开启无障碍服务", Toast.LENGTH_SHORT).show()
@@ -156,27 +365,19 @@ class TaskEditorActivity : Activity() {
                 finish()
             } else {
                 svc.showTaskOverlay(task)
-                Toast.makeText(this, "已切换为「${task.name}」并呼出悬浮窗", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已切换为「${task.name}」并启动悬浮窗", Toast.LENGTH_SHORT).show()
                 finish()
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = UiKit.dp(this@TaskEditorActivity, 8)
+            layoutParams = LinearLayout.LayoutParams(columnWidth, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiKit.dp(this@TaskEditorActivity, 8)
             }
         }
-        actionBar.addView(addStepBtn)
-        actionBar.addView(launchOverlayBtn)
 
-        stepsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-            addView(stepsContainer)
-        }
-
-        root.addView(header)
-        root.addView(metaCard)
-        root.addView(actionBar)
-        root.addView(scroll)
+        root.addView(navRow)
+        root.addView(largeTitle)
+        root.addView(mainScroll)
+        root.addView(launchOverlayCta)
         setContentView(root)
         root.requestFocus()
 
@@ -194,15 +395,9 @@ class TaskEditorActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (::task.isInitialized) {
-            outState.putString(STATE_TASK_JSON, task.toJson().toString())
-        }
-        if (::etName.isInitialized) {
-            outState.putString(STATE_NAME_TEXT, etName.text.toString())
-        }
-        if (::etLoop.isInitialized) {
-            outState.putString(STATE_LOOP_TEXT, etLoop.text.toString())
-        }
+        if (::task.isInitialized) outState.putString(STATE_TASK_JSON, task.toJson().toString())
+        if (::etName.isInitialized) outState.putString(STATE_NAME_TEXT, etName.text.toString())
+        if (::etLoop.isInitialized) outState.putString(STATE_LOOP_TEXT, etLoop.text.toString())
         outState.putString(STATE_INITIAL_SNAPSHOT, initialSnapshot)
         outState.putBoolean(STATE_IS_NEW_TASK, isNewTask)
     }
@@ -224,14 +419,12 @@ class TaskEditorActivity : Activity() {
     private fun buildContentSnapshot(name: String, loopRaw: String, actions: List<ClickAction>): String {
         val sb = StringBuilder()
         sb.append(name).append('|').append(loopRaw.trim()).append('|')
-        for (a in actions) {
-            sb.append(a.toJson().toString()).append(';')
-        }
+        for (a in actions) sb.append(a.toJson().toString()).append(';')
         return sb.toString()
     }
 
     private fun hasUnsavedChanges(): Boolean {
-        val curName = etName.text.toString().trim().ifEmpty { "未命名任务" }
+        val curName = etName.text.toString().trim().ifEmpty { "未命名方案" }
         val curLoopRaw = etLoop.text.toString().trim()
         val currentSnapshot = buildContentSnapshot(curName, curLoopRaw, task.actions)
         if (currentSnapshot != initialSnapshot) return true
@@ -245,10 +438,10 @@ class TaskEditorActivity : Activity() {
         }
         AlertDialog.Builder(this)
             .setTitle("有未保存的改动")
-            .setMessage("当前任务草稿尚未保存，直接离开将丢失本次修改。")
+            .setMessage("当前方案草稿尚未保存，直接离开将丢失本次修改。")
             .setPositiveButton("保存并退出") { _, _ ->
                 if (persistTask()) {
-                    Toast.makeText(this, "任务已保存", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "方案已保存", Toast.LENGTH_SHORT).show()
                     finish()
                 }
             }
@@ -276,7 +469,7 @@ class TaskEditorActivity : Activity() {
     private fun persistTask(): Boolean {
         val loopVal = validateLoopCount() ?: return false
         val (curW, curH) = TaskStore.screenSize(this)
-        task.name = etName.text.toString().trim().ifEmpty { "未命名任务" }
+        task.name = etName.text.toString().trim().ifEmpty { "未命名方案" }
         task.loopCount = loopVal
         if (task.refWidth <= 0 || task.refHeight <= 0) {
             task.refWidth = curW
@@ -290,80 +483,180 @@ class TaskEditorActivity : Activity() {
         return true
     }
 
+    private fun formatAppleStepSubtitle(action: ClickAction): String = when (action.type) {
+        ActionType.SINGLE_CLICK -> "重复 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms · (${action.x.toInt()}, ${action.y.toInt()})"
+        ActionType.DOUBLE_CLICK -> "双击 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms · (${action.x.toInt()}, ${action.y.toInt()})"
+        ActionType.LONG_PRESS -> "按住 ${action.pressDurationMs} ms · 重复 ${action.repeatCount} 次 · (${action.x.toInt()}, ${action.y.toInt()})"
+        ActionType.AREA_CLICK -> "重复 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms · ${action.areaWidth.toInt()}×${action.areaHeight.toInt()}"
+        ActionType.MULTI_TOUCH -> "${action.multiPoints.size} 指并发 · 重复 ${action.repeatCount} 次 · 间隔 ${action.intervalMs} ms"
+        ActionType.SWIPE -> "(${action.x.toInt()},${action.y.toInt()}) → (${action.endX.toInt()},${action.endY.toInt()}) · ${action.pressDurationMs} ms"
+        ActionType.GLOBAL_BACK -> "系统返回 · 步前延迟 ${action.delayBeforeMs} ms"
+        ActionType.GLOBAL_HOME -> "返回桌面 · 步前延迟 ${action.delayBeforeMs} ms"
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
     private fun renderSteps() {
         stepsContainer.removeAllViews()
+        tvStepCount.text = "共 ${task.actions.size} 步"
         if (task.actions.isEmpty()) {
-            val emptyTv = TextView(this).apply {
-                text = "暂无动作步骤，点击上方「＋ 添加动作」或在悬浮窗中直接拖拽添加"
-                textSize = 13f
-                setTextColor(UiKit.TEXT_SECONDARY)
+            stepsContainer.setShowTimeline(false)
+            stepsContainer.addView(TextView(this).apply {
+                text = "暂无动作步骤，点击下方「＋ 添加动作」"
+                textSize = 13.5f
+                setTextColor(UiKit.IOS_TEXT_SECONDARY)
                 gravity = Gravity.CENTER
-                setPadding(0, UiKit.dp(this@TaskEditorActivity, 32), 0, UiKit.dp(this@TaskEditorActivity, 32))
-            }
-            stepsContainer.addView(emptyTv)
+                setPadding(UiKit.dp(this@TaskEditorActivity, 16), UiKit.dp(this@TaskEditorActivity, 24), UiKit.dp(this@TaskEditorActivity, 16), UiKit.dp(this@TaskEditorActivity, 24))
+            })
             return
         }
 
+        stepsContainer.setShowTimeline(task.actions.size >= 2)
+        val iconSizePx = UiKit.dp(this, 40)
+
         task.actions.forEachIndexed { idx, action ->
-            val card = UiKit.makeCard(this, padDp = 12).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = UiKit.dp(this@TaskEditorActivity, 8) }
+            val rowWrapper = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                tag = action.id
             }
 
-            val topRow = LinearLayout(this).apply {
+            val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                setPadding(UiKit.dp(this@TaskEditorActivity, 16), UiKit.dp(this@TaskEditorActivity, 13), UiKit.dp(this@TaskEditorActivity, 10), UiKit.dp(this@TaskEditorActivity, 13))
+                setOnClickListener {
+                    val liveIdx = task.actions.indexOfFirst { it.id == action.id }
+                    if (liveIdx >= 0) showStepEditDialog(liveIdx, task.actions[liveIdx])
+                }
             }
-            val chip = UiKit.makeChip(this, "#${idx + 1} ${action.type.label}", action.type.colorHex)
-            val summary = TextView(this).apply {
-                text = action.summary()
+
+            val (iconType, iconTint, iconBg) = AppleIconView.forActionType(action.type)
+            val iconTile = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(iconSizePx, iconSizePx).apply {
+                    marginEnd = UiKit.dp(this@TaskEditorActivity, 14)
+                }
+                background = UiKit.roundedBg(iconBg, UiKit.dpF(this@TaskEditorActivity, 12f))
+                addView(AppleIconView(this@TaskEditorActivity, iconType, iconTint, 1.9f), FrameLayout.LayoutParams(
+                    UiKit.dp(this@TaskEditorActivity, 21), UiKit.dp(this@TaskEditorActivity, 21), Gravity.CENTER
+                ))
+            }
+
+            val infoCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            infoCol.addView(TextView(this).apply {
+                text = if (action.type == ActionType.AREA_CLICK) "区域随机点击" else action.type.label
+                textSize = 15.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.IOS_TEXT_PRIMARY)
+            })
+            infoCol.addView(TextView(this).apply {
+                text = formatAppleStepSubtitle(action)
                 textSize = 12f
-                setTextColor(UiKit.TEXT_PRIMARY)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = UiKit.dp(this@TaskEditorActivity, 8)
-                }
-            }
-            topRow.addView(chip)
-            topRow.addView(summary)
-
-            val btnRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, UiKit.dp(this@TaskEditorActivity, 8), 0, 0)
-            }
-            fun smBtn(label: String, bg: Int, onClick: () -> Unit) =
-                UiKit.makePillButton(this, label, bg, Color.WHITE, 11f, 8, 5, onClick).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = UiKit.dp(this@TaskEditorActivity, 6) }
-                }
-
-            btnRow.addView(smBtn("编辑参数", UiKit.ACCENT_BLUE) { showStepEditDialog(idx, action) })
-            if (idx > 0) {
-                btnRow.addView(smBtn("上移", UiKit.BG_SURFACE) {
-                    val item = task.actions.removeAt(idx)
-                    task.actions.add(idx - 1, item)
-                    renderSteps()
-                })
-            }
-            if (idx < task.actions.lastIndex) {
-                btnRow.addView(smBtn("下移", UiKit.BG_SURFACE) {
-                    val item = task.actions.removeAt(idx)
-                    task.actions.add(idx + 1, item)
-                    renderSteps()
-                })
-            }
-            btnRow.addView(smBtn("删除", 0xFF991B1B.toInt()) {
-                task.actions.removeAt(idx)
-                renderSteps()
+                setTextColor(UiKit.IOS_TEXT_SECONDARY)
+                setPadding(0, UiKit.dp(this@TaskEditorActivity, 3), 0, 0)
             })
 
-            card.addView(topRow)
-            card.addView(btnRow)
-            stepsContainer.addView(card)
+            // Draggable ≡ handle (live vertical drag reorder + tap fallback menu)
+            val handleWrap = FrameLayout(this).apply {
+                val sz = UiKit.dp(this@TaskEditorActivity, 38)
+                layoutParams = LinearLayout.LayoutParams(sz, sz)
+                addView(AppleIconView(this@TaskEditorActivity, AppleIconType.DRAG_HANDLE, UiKit.IOS_TEXT_TERTIARY, 1.8f), FrameLayout.LayoutParams(
+                    UiKit.dp(this@TaskEditorActivity, 18), UiKit.dp(this@TaskEditorActivity, 18), Gravity.CENTER
+                ))
+            }
+
+            var downRawY = 0f
+            var dragging = false
+            var dragIdx = idx
+            val slop = UiKit.dpF(this, 8f)
+            handleWrap.setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawY = ev.rawY
+                        dragging = false
+                        dragIdx = task.actions.indexOfFirst { it.id == action.id }
+                        mainScroll.requestDisallowInterceptTouchEvent(true)
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dy = ev.rawY - downRawY
+                        if (!dragging && abs(dy) > slop) {
+                            dragging = true
+                            rowWrapper.setBackgroundColor(0xFFF0F7FF.toInt())
+                            rowWrapper.elevation = UiKit.dpF(this@TaskEditorActivity, 4f)
+                        }
+                        if (dragging && dragIdx in task.actions.indices) {
+                            val rowH = rowWrapper.height.coerceAtLeast(UiKit.dp(this@TaskEditorActivity, 58))
+                            if (dy > rowH * 0.65f && dragIdx < task.actions.lastIndex) {
+                                val moved = task.actions.removeAt(dragIdx)
+                                dragIdx++
+                                task.actions.add(dragIdx, moved)
+                                downRawY = ev.rawY
+                                renderSteps()
+                            } else if (dy < -rowH * 0.65f && dragIdx > 0) {
+                                val moved = task.actions.removeAt(dragIdx)
+                                dragIdx--
+                                task.actions.add(dragIdx, moved)
+                                downRawY = ev.rawY
+                                renderSteps()
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        mainScroll.requestDisallowInterceptTouchEvent(false)
+                        rowWrapper.setBackgroundColor(Color.TRANSPARENT)
+                        rowWrapper.elevation = 0f
+                        if (!dragging && ev.actionMasked == MotionEvent.ACTION_UP) {
+                            val liveIdx = task.actions.indexOfFirst { it.id == action.id }
+                            if (liveIdx >= 0) showStepQuickMenu(liveIdx)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            row.addView(iconTile)
+            row.addView(infoCol)
+            row.addView(handleWrap)
+            rowWrapper.addView(row)
+
+            if (idx < task.actions.lastIndex) {
+                rowWrapper.addView(UiKit.makeIosDivider(this, insetStartDp = 70, insetEndDp = 16))
+            }
+            stepsContainer.addView(rowWrapper)
         }
+    }
+
+    private fun showStepQuickMenu(idx: Int) {
+        val options = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+        options.add("编辑参数"); actions.add { showStepEditDialog(idx, task.actions[idx]) }
+        if (idx > 0) {
+            options.add("上移一步"); actions.add {
+                val item = task.actions.removeAt(idx)
+                task.actions.add(idx - 1, item)
+                renderSteps()
+            }
+        }
+        if (idx < task.actions.lastIndex) {
+            options.add("下移一步"); actions.add {
+                val item = task.actions.removeAt(idx)
+                task.actions.add(idx + 1, item)
+                renderSteps()
+            }
+        }
+        options.add("删除此步骤"); actions.add {
+            task.actions.removeAt(idx)
+            renderSteps()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("步骤 #${idx + 1} · ${task.actions[idx].type.label}")
+            .setItems(options.toTypedArray()) { _, which -> actions[which]() }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun showAddStepDialog() {
@@ -371,7 +664,7 @@ class TaskEditorActivity : Activity() {
         val (sw, sh) = TaskStore.screenSize(this)
         val cx = sw * 0.5f
         val cy = sh * 0.55f
-        val labels = ActionType.entries.map { it.label }.toTypedArray()
+        val labels = ActionType.entries.map { if (it == ActionType.AREA_CLICK) "区域随机点击" else it.label }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("选择要添加的动作类型")
             .setItems(labels) { _, which ->
@@ -400,57 +693,72 @@ class TaskEditorActivity : Activity() {
         val (sw, sh) = TaskStore.screenSize(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = UiKit.dp(this@TaskEditorActivity, 16)
+            val p = UiKit.dp(this@TaskEditorActivity, 14)
             setPadding(p, UiKit.dp(this@TaskEditorActivity, 8), p, UiKit.dp(this@TaskEditorActivity, 8))
         }
         if (action.type.needsMarker) {
             box.addView(TextView(this).apply {
                 text = "当前屏幕有效坐标范围：X 0~$sw px，Y 0~$sh px"
-                textSize = 11.5f
-                setTextColor(0xFF38BDF8.toInt())
-                setPadding(0, 0, 0, UiKit.dp(this@TaskEditorActivity, 6))
+                textSize = 12f
+                setTextColor(UiKit.IOS_BLUE)
+                setPadding(UiKit.dp(this@TaskEditorActivity, 6), 0, 0, UiKit.dp(this@TaskEditorActivity, 8))
             })
         }
-        val (rX, etX) = UiKit.makeNumberInputRow(this, "坐标 X (0~$sw)", action.x.toInt().toString())
-        val (rY, etY) = UiKit.makeNumberInputRow(this, "坐标 Y (0~$sh)", action.y.toInt().toString())
-        val (rRep, etRep) = UiKit.makeNumberInputRow(this, "重复次数", action.repeatCount.toString())
-        val (rInt, etInt) = UiKit.makeNumberInputRow(this, "间隔时间 (ms)", action.intervalMs.toString())
-        val (rPress, etPress) = UiKit.makeNumberInputRow(this, "按下/滑动时长 (ms)", action.pressDurationMs.toString())
-        val (rDelay, etDelay) = UiKit.makeNumberInputRow(this, "步骤前延迟 (ms)", action.delayBeforeMs.toString())
 
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.roundedBg(UiKit.IOS_CARD_TINT, UiKit.dpF(this@TaskEditorActivity, 14f))
+        }
+        fun addField(label: String, value: String, first: Boolean = false): EditText {
+            if (!first) card.addView(UiKit.makeIosDivider(this, insetStartDp = 14))
+            val (r, et) = UiKit.makeIosFormRow(this, label, value, compact = true)
+            card.addView(r)
+            return et
+        }
+
+        var firstRow = true
+        var etX: EditText? = null
+        var etY: EditText? = null
         if (action.type.needsMarker && action.type != ActionType.MULTI_TOUCH) {
-            box.addView(rX)
-            box.addView(rY)
+            etX = addField("坐标 X (0~$sw)", action.x.toInt().toString(), first = firstRow); firstRow = false
+            etY = addField("坐标 Y (0~$sh)", action.y.toInt().toString(), first = false)
         }
         var etEndX: EditText? = null
         var etEndY: EditText? = null
         if (action.type == ActionType.SWIPE) {
-            UiKit.makeNumberInputRow(this, "终点 X (0~$sw)", action.endX.toInt().toString()).let { box.addView(it.first); etEndX = it.second }
-            UiKit.makeNumberInputRow(this, "终点 Y (0~$sh)", action.endY.toInt().toString()).let { box.addView(it.first); etEndY = it.second }
+            etEndX = addField("终点 X (0~$sw)", action.endX.toInt().toString(), first = firstRow); firstRow = false
+            etEndY = addField("终点 Y (0~$sh)", action.endY.toInt().toString(), first = false)
         }
         var etW: EditText? = null
         var etH: EditText? = null
         if (action.type == ActionType.AREA_CLICK) {
-            UiKit.makeNumberInputRow(this, "区域宽度 (60~1000)", action.areaWidth.toInt().toString()).let { box.addView(it.first); etW = it.second }
-            UiKit.makeNumberInputRow(this, "区域高度 (60~1000)", action.areaHeight.toInt().toString()).let { box.addView(it.first); etH = it.second }
+            etW = addField("区域宽度 (60~1000)", action.areaWidth.toInt().toString(), first = firstRow); firstRow = false
+            etH = addField("区域高度 (60~1000)", action.areaHeight.toInt().toString(), first = false)
         }
-        box.addView(rRep)
-        box.addView(rInt)
-        box.addView(rPress)
-        box.addView(rDelay)
+        val etRep = addField("重复次数", action.repeatCount.toString(), first = firstRow)
+        val etInt = addField("间隔时间 (ms)", action.intervalMs.toString(), first = false)
+        val etPress = addField("按下/滑动时长 (ms)", action.pressDurationMs.toString(), first = false)
+        val etDelay = addField("步骤前延迟 (ms)", action.delayBeforeMs.toString(), first = false)
+        box.addView(card)
 
         val scroll = ScrollView(this).apply { addView(box) }
         val dialog = AlertDialog.Builder(this)
             .setTitle("步骤 #${idx + 1} · ${action.type.label}")
             .setView(scroll)
             .setPositiveButton("确定", null)
+            .setNeutralButton("删除此步") { _, _ ->
+                if (idx in task.actions.indices) {
+                    task.actions.removeAt(idx)
+                    renderSteps()
+                }
+            }
             .setNegativeButton("取消", null)
             .create()
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (action.type.needsMarker && action.type != ActionType.MULTI_TOUCH) {
-                val nx = etX.text.toString().toFloatOrNull()
-                val ny = etY.text.toString().toFloatOrNull()
+                val nx = etX?.text?.toString()?.toFloatOrNull()
+                val ny = etY?.text?.toString()?.toFloatOrNull()
                 if (nx == null || nx < 0f || nx > sw.toFloat()) {
                     Toast.makeText(this, "坐标 X 超出当前屏幕范围（有效 0~$sw）", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
@@ -492,6 +800,37 @@ class TaskEditorActivity : Activity() {
             action.delayBeforeMs = delayParsed.value
             renderSteps()
             dialog.dismiss()
+        }
+    }
+
+    /**
+     * Custom container drawing a subtle vertical Apple timeline spine connecting step icon tiles.
+     */
+    private class TimelineStepsLayout(context: Context) : LinearLayout(context) {
+        private var showTimeline = false
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFE2E8F0.toInt()
+            strokeWidth = UiKit.dpF(context, 1.8f)
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        fun setShowTimeline(show: Boolean) {
+            showTimeline = show
+            setWillNotDraw(!show)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (!showTimeline || childCount < 2) return
+            val first = getChildAt(0) ?: return
+            val last = getChildAt(childCount - 1) ?: return
+            val lineX = UiKit.dpF(context, 36f) // exact horizontal center of 40dp icon at 16dp start padding
+            val startY = first.top + UiKit.dpF(context, 33f)
+            val endY = last.top + UiKit.dpF(context, 33f)
+            if (endY > startY) {
+                canvas.drawLine(lineX, startY, lineX, endY, linePaint)
+            }
         }
     }
 

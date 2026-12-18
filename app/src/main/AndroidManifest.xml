@@ -40,7 +40,8 @@
 
         <activity
             android:name=".TestActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:theme="@style/Theme.PureClicker.Dark" />
 
         <service
             android:name=".service.ClickerAccessibilityService"

@@ -4,12 +4,19 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
 import com.pure.clicker.model.Point2D
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 
 data class TouchStats(
     val totalEvents: Int = 0,
@@ -26,12 +33,15 @@ class ClickTestCanvasView(
     private val onStatsUpdate: (TouchStats) -> Unit
 ) : View(context) {
 
+    private enum class MarkStyle { CLICK, AREA_OR_MULTI, SWIPE }
+
     private data class VisualMark(
         val id: Int,
         val points: List<Point2D>,
         val swipeEnd: Point2D?,
         val createdAt: Long,
-        val color: Int
+        val color: Int,
+        val style: MarkStyle
     )
 
     private val marks = mutableListOf<VisualMark>()
@@ -72,30 +82,50 @@ class ClickTestCanvasView(
         }
     }
 
-    private val gridPaint = Paint().apply {
-        color = 0x18FFFFFF
-        strokeWidth = 1f
+    private val matrixDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x2294A3B8
+        style = Paint.Style.FILL
+    }
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val radarRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = UiKit.dpF(context, 1.2f)
+    }
+    private val dashedBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = UiKit.dpF(context, 1.4f)
+        pathEffect = DashPathEffect(floatArrayOf(UiKit.dpF(context, 6f), UiKit.dpF(context, 5f)), 0f)
+    }
+    private val orbFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val orbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = UiKit.dpF(context, 1.8f)
     }
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = UiKit.dpF(context, 2.5f)
+        strokeWidth = UiKit.dpF(context, 2.2f)
     }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val swipePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val laserGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = UiKit.dpF(context, 3.5f)
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = UiKit.dpF(context, 9f)
+    }
+    private val laserCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = UiKit.dpF(context, 2.8f)
     }
     private val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = UiKit.dpF(context, 11f)
+        textSize = UiKit.dpF(context, 13f)
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x5594A3B8
-        textSize = UiKit.dpF(context, 16f)
+        textSize = UiKit.dpF(context, 14.5f)
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
@@ -148,7 +178,7 @@ class ClickTestCanvasView(
 
                 totalCount++
                 recentTimestamps.addLast(now)
-                while (recentTimestamps.isNotEmpty() && now - recentTimestamps.first() > 2000L) {
+                while (recentTimestamps.isNotEmpty() && now - recentTimestamps.first() > TPS_WINDOW_MS) {
                     recentTimestamps.removeFirst()
                 }
                 val tps = if (recentTimestamps.size >= 2) {
@@ -156,19 +186,35 @@ class ClickTestCanvasView(
                     (recentTimestamps.size - 1) / spanSec
                 } else if (recentTimestamps.size == 1) 1.0 else 0.0
 
-                val (label, color, endPt) = when {
-                    maxPointerCountInGesture >= 2 -> Triple(
-                        "多点(${maxPointerCountInGesture}指)",
-                        UiKit.ACCENT_GREEN,
-                        null
-                    )
-                    dist >= 30.0 -> Triple(
-                        "滑动(${dist.toInt()}px)",
-                        UiKit.ACCENT_CYAN,
-                        Point2D(event.x, event.y)
-                    )
-                    pressDur >= 350L -> Triple("长按", UiKit.ACCENT_PURPLE, null)
-                    else -> Triple("点击", UiKit.ACCENT_BLUE, null)
+                val label: String
+                val color: Int
+                val endPt: Point2D?
+                val style: MarkStyle
+                when {
+                    maxPointerCountInGesture >= 2 -> {
+                        label = "多点(${maxPointerCountInGesture}指)"
+                        color = UiKit.IOS_MINT
+                        endPt = null
+                        style = MarkStyle.AREA_OR_MULTI
+                    }
+                    dist >= 30.0 -> {
+                        label = "滑动(${dist.toInt()}px)"
+                        color = UiKit.IOS_PURPLE
+                        endPt = Point2D(event.x, event.y)
+                        style = MarkStyle.SWIPE
+                    }
+                    pressDur >= 350L -> {
+                        label = "长按"
+                        color = UiKit.IOS_MINT
+                        endPt = null
+                        style = MarkStyle.AREA_OR_MULTI
+                    }
+                    else -> {
+                        label = "点击"
+                        color = UiKit.IOS_BLUE
+                        endPt = null
+                        style = MarkStyle.CLICK
+                    }
                 }
 
                 marks.add(
@@ -177,10 +223,11 @@ class ClickTestCanvasView(
                         points = gestureStartPoints.map { it.copyPoint() },
                         swipeEnd = endPt,
                         createdAt = now,
-                        color = color
+                        color = color,
+                        style = style
                     )
                 )
-                if (marks.size > 40) marks.removeAt(0)
+                if (marks.size > 32) marks.removeAt(0)
 
                 lastStats = TouchStats(
                     totalEvents = totalCount,
@@ -203,21 +250,22 @@ class ClickTestCanvasView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val step = UiKit.dpF(context, 36f)
-        var x = step
-        while (x < width) {
-            canvas.drawLine(x, 0f, x, height.toFloat(), gridPaint)
-            x += step
-        }
-        var y = step
+        // Apple Pro subtle precision dot-matrix background
+        val step = UiKit.dpF(context, 24f)
+        val dotR = UiKit.dpF(context, 1.15f)
+        var y = step * 0.7f
         while (y < height) {
-            canvas.drawLine(0f, y, width.toFloat(), y, gridPaint)
+            var x = step * 0.7f
+            while (x < width) {
+                canvas.drawCircle(x, y, dotR, matrixDotPaint)
+                x += step
+            }
             y += step
         }
 
         if (marks.isEmpty()) {
             canvas.drawText(
-                "触控测试画布 · 手动点击或启动悬浮窗连点测试",
+                "点击画布或启动下方控制胶囊开始测试",
                 width / 2f,
                 height / 2f,
                 hintPaint
@@ -227,28 +275,87 @@ class ClickTestCanvasView(
 
         val now = System.currentTimeMillis()
         var animating = false
+        val orbR = UiKit.dpF(context, 16f)
+
         for (m in marks) {
             val age = now - m.createdAt
-            val baseAlpha = if (age < 4000L) 220 else 95
+            val freshness = if (age < 3800L) 1f else 0.42f
             val rgb = m.color and 0x00FFFFFF
-            dotPaint.color = rgb or (baseAlpha shl 24)
-            swipePaint.color = rgb or (baseAlpha shl 24)
 
-            for (pt in m.points) {
-                canvas.drawCircle(pt.x, pt.y, UiKit.dpF(context, 12f), dotPaint)
-                canvas.drawText("${m.id}", pt.x, pt.y + numPaint.textSize * 0.35f, numPaint)
-                if (age < 450L) {
-                    animating = true
-                    val p = age / 450f
-                    val ra = ((1f - p) * 210).toInt().coerceIn(0, 255)
-                    ripplePaint.color = rgb or (ra shl 24)
-                    canvas.drawCircle(pt.x, pt.y, UiKit.dpF(context, 12f + p * 28f), ripplePaint)
-                }
-            }
+            // Draw neon laser swipe arrow first (behind orb)
             if (m.swipeEnd != null && m.points.isNotEmpty()) {
                 val s = m.points.first()
-                canvas.drawLine(s.x, s.y, m.swipeEnd.x, m.swipeEnd.y, swipePaint)
-                canvas.drawCircle(m.swipeEnd.x, m.swipeEnd.y, UiKit.dpF(context, 7f), dotPaint)
+                val e = m.swipeEnd
+                laserGlowPaint.color = rgb or ((65 * freshness).toInt() shl 24)
+                laserCorePaint.color = 0xFFDDD6FE.toInt().let { (it and 0x00FFFFFF) or ((235 * freshness).toInt() shl 24) }
+                canvas.drawLine(s.x, s.y, e.x, e.y, laserGlowPaint)
+                canvas.drawLine(s.x, s.y, e.x, e.y, laserCorePaint)
+
+                // Translucent endpoint ring + clean arrowhead
+                orbFillPaint.color = rgb or ((42 * freshness).toInt() shl 24)
+                orbRimPaint.color = rgb or ((150 * freshness).toInt() shl 24)
+                canvas.drawCircle(e.x, e.y, orbR * 0.85f, orbFillPaint)
+                canvas.drawCircle(e.x, e.y, orbR * 0.85f, orbRimPaint)
+
+                val angle = atan2((e.y - s.y).toDouble(), (e.x - s.x).toDouble())
+                val headLen = UiKit.dpF(context, 11f)
+                val arrow = Path().apply {
+                    moveTo(
+                        (e.x - headLen * cos(angle - 0.55)).toFloat(),
+                        (e.y - headLen * sin(angle - 0.55)).toFloat()
+                    )
+                    lineTo(e.x, e.y)
+                    lineTo(
+                        (e.x - headLen * cos(angle + 0.55)).toFloat(),
+                        (e.y - headLen * sin(angle + 0.55)).toFloat()
+                    )
+                }
+                canvas.drawPath(arrow, laserCorePaint)
+            }
+
+            for (pt in m.points) {
+                // Soft neon radial bloom
+                val bloomR = orbR * 2.8f
+                haloPaint.shader = RadialGradient(
+                    pt.x, pt.y, bloomR,
+                    intArrayOf(rgb or ((88 * freshness).toInt() shl 24), rgb),
+                    floatArrayOf(0.25f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(pt.x, pt.y, bloomR, haloPaint)
+
+                // Concentric precision radar rings
+                radarRingPaint.color = rgb or ((58 * freshness).toInt() shl 24)
+                canvas.drawCircle(pt.x, pt.y, orbR * 1.65f, radarRingPaint)
+                radarRingPaint.color = rgb or ((30 * freshness).toInt() shl 24)
+                canvas.drawCircle(pt.x, pt.y, orbR * 2.35f, radarRingPaint)
+
+                // Dashed region box for long-press / multi-touch
+                if (m.style == MarkStyle.AREA_OR_MULTI) {
+                    val halfBox = orbR * 2.35f
+                    dashedBoxPaint.color = rgb or ((115 * freshness).toInt() shl 24)
+                    canvas.drawRoundRect(
+                        pt.x - halfBox, pt.y - halfBox, pt.x + halfBox, pt.y + halfBox,
+                        UiKit.dpF(context, 14f), UiKit.dpF(context, 14f),
+                        dashedBoxPaint
+                    )
+                }
+
+                // Glowing core orb + bright rim + number
+                orbFillPaint.color = rgb or ((225 * freshness).toInt() shl 24)
+                orbRimPaint.color = 0xFFFFFF or ((200 * freshness).toInt() shl 24)
+                canvas.drawCircle(pt.x, pt.y, orbR, orbFillPaint)
+                canvas.drawCircle(pt.x, pt.y, orbR, orbRimPaint)
+                numPaint.alpha = (255 * freshness).toInt().coerceIn(80, 255)
+                canvas.drawText("${m.id}", pt.x, pt.y + numPaint.textSize * 0.35f, numPaint)
+
+                if (age < 460L) {
+                    animating = true
+                    val p = age / 460f
+                    val ra = ((1f - p) * 210).toInt().coerceIn(0, 255)
+                    ripplePaint.color = rgb or (ra shl 24)
+                    canvas.drawCircle(pt.x, pt.y, orbR + p * UiKit.dpF(context, 34f), ripplePaint)
+                }
             }
         }
         if (animating) postInvalidateOnAnimation()

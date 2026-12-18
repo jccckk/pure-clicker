@@ -494,10 +494,10 @@ class OverlayController(
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = UiKit.roundedBg(
-                0xE80F172A.toInt(),
-                UiKit.dpF(service, if (compactLandscape) 14f else 16f),
+                0xEB0E1729.toInt(),
+                UiKit.dpF(service, if (compactLandscape) 18f else 22f),
                 UiKit.dp(service, 1),
-                0xFF475569.toInt()
+                0x36FFFFFF
             )
             val p = UiKit.dp(service, if (compactLandscape) 4 else 5)
             setPadding(p, p, p, p)
@@ -813,13 +813,13 @@ class OverlayController(
             orientation = LinearLayout.VERTICAL
             isFocusableInTouchMode = true
             background = UiKit.roundedBg(
-                0xF20F172A.toInt(),
-                UiKit.dpF(ctx, 16f),
+                0xF5111B2E.toInt(),
+                UiKit.dpF(ctx, 22f),
                 UiKit.dp(ctx, 1),
-                UiKit.BORDER
+                0x30FFFFFF
             )
-            val padH = UiKit.dp(ctx, if (isLandscape) 14 else 16)
-            val padV = UiKit.dp(ctx, if (isLandscape) 10 else 14)
+            val padH = UiKit.dp(ctx, if (isLandscape) 16 else 18)
+            val padV = UiKit.dp(ctx, if (isLandscape) 12 else 16)
             setPadding(padH, padV, padH, padV)
         }
 
@@ -982,7 +982,7 @@ class OverlayController(
                 setTextColor(UiKit.TEXT_PRIMARY)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val sw = Switch(ctx).apply { isChecked = checked }
+            val sw = UiKit.makeIosSwitch(ctx, checked = checked)
             row.setOnClickListener { sw.toggle() }
             row.addView(tv)
             row.addView(sw)

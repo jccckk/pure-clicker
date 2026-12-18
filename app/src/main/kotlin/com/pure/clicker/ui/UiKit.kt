@@ -1,6 +1,7 @@
 package com.pure.clicker.ui
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,19 +9,23 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 
 object UiKit {
@@ -36,6 +41,228 @@ object UiKit {
     const val ACCENT_AMBER = 0xFFF59E0B.toInt()
     const val ACCENT_RED = 0xFFEF4444.toInt()
     const val ACCENT_PURPLE = 0xFFA855F7.toInt()
+
+    // Apple iOS Light Design Tokens
+    const val IOS_BG = 0xFFF2F4F8.toInt()
+    const val IOS_CARD = 0xFFFFFFFF.toInt()
+    const val IOS_CARD_TINT = 0xFFF2F4F7.toInt()
+    const val IOS_SEPARATOR = 0xFFEAEFF5.toInt()
+    const val IOS_BORDER = 0xFFE4EAF2.toInt()
+    const val IOS_TEXT_PRIMARY = 0xFF111827.toInt()
+    const val IOS_TEXT_SECONDARY = 0xFF8E8E93.toInt()
+    const val IOS_TEXT_TERTIARY = 0xFFC7C7CC.toInt()
+    const val IOS_BLUE = 0xFF007AFF.toInt()
+    const val IOS_BLUE_LIGHT = 0xFFEAF3FF.toInt()
+    const val IOS_GREEN = 0xFF34C759.toInt()
+    const val IOS_RED = 0xFFFF3B30.toInt()
+    const val IOS_ORANGE = 0xFFFF9500.toInt()
+    const val IOS_PURPLE = 0xFF8B5CF6.toInt()
+    const val IOS_MINT = 0xFF10B981.toInt()
+
+    // Apple Pro Dark Observatory Tokens (TestActivity)
+    const val DARK_BG_TOP = 0xFF091020.toInt()
+    const val DARK_BG_BOTTOM = 0xFF0E192D.toInt()
+    const val DARK_GLASS = 0xD9162033.toInt()
+    const val DARK_GLASS_STROKE = 0x26FFFFFF
+
+    fun applySystemBarAppearance(activity: Activity, lightBars: Boolean, barColor: Int) {
+        val window = activity.window ?: return
+        // Force PhoneWindow.installDecor() before touching insetsController (avoids Android 15 NPE before setContentView)
+        val decor = window.decorView
+        @Suppress("DEPRECATION")
+        window.statusBarColor = barColor
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = barColor
+        decor.post {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    (decor.windowInsetsController ?: window.insetsController)?.setSystemBarsAppearance(
+                        if (lightBars) mask else 0,
+                        mask
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    var flags = decor.systemUiVisibility
+                    @Suppress("DEPRECATION")
+                    flags = if (lightBars) {
+                        flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    } else {
+                        flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                    }
+                    @Suppress("DEPRECATION")
+                    decor.systemUiVisibility = flags
+                }
+            }
+        }
+    }
+
+    fun gradientPillBg(
+        startColor: Int,
+        endColor: Int,
+        radiusPx: Float,
+        strokeWidthPx: Int = 0,
+        strokeColor: Int = Color.TRANSPARENT
+    ): GradientDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(startColor, endColor)
+    ).apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = radiusPx
+        if (strokeWidthPx > 0) setStroke(strokeWidthPx, strokeColor)
+    }
+
+    fun applySoftShadow(view: View, elevationDp: Float = 6f, shadowTint: Int = 0xFF64748B.toInt()) {
+        view.elevation = dpF(view.context, elevationDp)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            view.outlineAmbientShadowColor = shadowTint
+            view.outlineSpotShadowColor = shadowTint
+        }
+    }
+
+    fun makeIosCard(
+        context: Context,
+        radiusDp: Float = 20f,
+        padH: Int = 16,
+        padV: Int = 14,
+        elevationDp: Float = 4f
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundedBg(IOS_CARD, dpF(context, radiusDp), dp(context, 1), 0xCCF0F4F9.toInt())
+        setPadding(dp(context, padH), dp(context, padV), dp(context, padH), dp(context, padV))
+        applySoftShadow(this, elevationDp = elevationDp, shadowTint = 0xFF94A3B8.toInt())
+    }
+
+    fun makeIosDivider(context: Context, insetStartDp: Int = 16, insetEndDp: Int = 0): View = View(context).apply {
+        setBackgroundColor(IOS_SEPARATOR)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(context, 1).coerceAtLeast(1)
+        ).apply {
+            marginStart = dp(context, insetStartDp)
+            marginEnd = dp(context, insetEndDp)
+        }
+    }
+
+    fun makeIosCircleButton(
+        context: Context,
+        icon: AppleIconType,
+        sizeDp: Int = 40,
+        iconDp: Int = 20,
+        fillColor: Int = IOS_CARD,
+        iconColor: Int = IOS_TEXT_PRIMARY,
+        strokeColor: Int = 0xFFE6ECF5.toInt(),
+        elevationDp: Float = 4f,
+        onClick: () -> Unit
+    ): FrameLayout = FrameLayout(context).apply {
+        val sz = dp(context, sizeDp)
+        layoutParams = LinearLayout.LayoutParams(sz, sz)
+        background = circleBg(fillColor, if (strokeColor != Color.TRANSPARENT) dp(context, 1) else 0, strokeColor)
+        if (elevationDp > 0f) {
+            applySoftShadow(this, elevationDp = elevationDp, shadowTint = 0xFF94A3B8.toInt())
+        }
+        val iv = AppleIconView(context, icon, iconColor, strokeWidthDp = 2.0f)
+        val isz = dp(context, iconDp)
+        addView(iv, FrameLayout.LayoutParams(isz, isz, Gravity.CENTER))
+        attachPressBounce(this, pressedScale = 0.90f)
+        setOnClickListener { onClick() }
+    }
+
+    fun makeIosPrimaryCta(
+        context: Context,
+        label: String,
+        icon: AppleIconType? = null,
+        onClick: () -> Unit
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        background = gradientPillBg(0xFF1F93FF.toInt(), 0xFF0066FF.toInt(), dpF(context, 26f))
+        minimumHeight = dp(context, 52)
+        setPadding(dp(context, 22), dp(context, 13), dp(context, 22), dp(context, 13))
+        applySoftShadow(this, elevationDp = 8f, shadowTint = 0xFF007AFF.toInt())
+        if (icon != null) {
+            val iv = AppleIconView(context, icon, Color.WHITE, strokeWidthDp = 2.0f)
+            val isz = dp(context, 16)
+            addView(iv, LinearLayout.LayoutParams(isz, isz).apply { marginEnd = dp(context, 8) })
+        }
+        addView(TextView(context).apply {
+            text = label
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        })
+        attachPressBounce(this, pressedScale = 0.95f)
+        setOnClickListener { onClick() }
+    }
+
+    fun makeIosSwitch(context: Context, checked: Boolean = false): Switch = Switch(context).apply {
+        isChecked = checked
+        val trackW = dp(context, 48)
+        val trackH = dp(context, 28)
+        val thumbSz = dp(context, 24)
+        val onTrack = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = trackH / 2f
+            setColor(IOS_GREEN)
+            setSize(trackW, trackH)
+        }
+        val offTrack = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = trackH / 2f
+            setColor(0xFFE2E8F0.toInt())
+            setSize(trackW, trackH)
+        }
+        trackDrawable = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_checked), onTrack)
+            addState(intArrayOf(), offTrack)
+        }
+        thumbDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+            setStroke(dp(context, 2), Color.TRANSPARENT)
+            setSize(thumbSz, thumbSz)
+        }
+        showText = false
+    }
+
+    fun makeIosFormRow(
+        context: Context,
+        label: String,
+        initialValue: String,
+        hintText: String = "",
+        isNumber: Boolean = true,
+        compact: Boolean = false
+    ): Pair<LinearLayout, EditText> {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val pv = dp(context, if (compact) 8 else 12)
+            setPadding(dp(context, 16), pv, dp(context, 16), pv)
+        }
+        val tv = TextView(context).apply {
+            text = label
+            textSize = if (compact) 13.5f else 15f
+            setTextColor(IOS_TEXT_PRIMARY)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f)
+        }
+        val et = EditText(context).apply {
+            setText(initialValue)
+            hint = hintText
+            textSize = if (compact) 13.5f else 15f
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setTextColor(0xFF4B5563.toInt())
+            setHintTextColor(IOS_TEXT_TERTIARY)
+            background = null
+            if (isNumber) inputType = InputType.TYPE_CLASS_NUMBER
+            applyInlineImeFlags(this, singleLine = true)
+            setPadding(dp(context, 8), dp(context, 2), 0, dp(context, 2))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f)
+        }
+        row.addView(tv)
+        row.addView(et)
+        return row to et
+    }
 
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density + 0.5f).toInt()
