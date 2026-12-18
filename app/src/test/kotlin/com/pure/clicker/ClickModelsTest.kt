@@ -326,4 +326,51 @@ class ClickModelsTest {
         assertEquals(2, infNext.currentLoop)
         assertEquals(0, infNext.stepIndex)
     }
+
+    @Test
+    fun resolveTrialOrientationMatchesLandscapeAndPortraitSchemes() {
+        // Explicit landscape scheme (2400x1080) opened on portrait phone (1080x2400) -> auto-flip to LANDSCAPE
+        val landTask = ClickTask(
+            name = "GameCombo",
+            refWidth = 2400,
+            refHeight = 1080,
+            actions = mutableListOf(ClickAction(type = ActionType.SINGLE_CLICK, x = 1950f, y = 780f))
+        )
+        val landOrient = TestActivity.resolveTrialOrientation(landTask, 1080, 2400)
+        assertEquals(TestActivity.TrialOrientation.LANDSCAPE, landOrient)
+        assertTrue(TestActivity.needsOrientationFlip(landOrient, 1080, 2400))
+        assertFalse(TestActivity.needsOrientationFlip(landOrient, 2400, 1080))
+        assertEquals(2400 to 1080, TestActivity.resolveTargetScreenSize(landOrient, 1080, 2400))
+
+        // Explicit portrait scheme (1080x2400) opened on landscape tablet (1600x900) -> auto-flip to PORTRAIT
+        val portTask = ClickTask(
+            name = "FeedScroll",
+            refWidth = 1080,
+            refHeight = 2400,
+            actions = mutableListOf(ClickAction(type = ActionType.SINGLE_CLICK, x = 540f, y = 1800f))
+        )
+        val portOrient = TestActivity.resolveTrialOrientation(portTask, 1600, 900)
+        assertEquals(TestActivity.TrialOrientation.PORTRAIT, portOrient)
+        assertTrue(TestActivity.needsOrientationFlip(portOrient, 1600, 900))
+        assertEquals(900 to 1600, TestActivity.resolveTargetScreenSize(portOrient, 1600, 900))
+
+        // Legacy task with refWidth=0 inferred from coordinates (x=1850 > shortSide 1080)
+        val legacyLand = ClickTask(
+            name = "Legacy",
+            refWidth = 0,
+            refHeight = 0,
+            actions = mutableListOf(ClickAction(type = ActionType.SINGLE_CLICK, x = 1850f, y = 600f))
+        )
+        assertEquals(TestActivity.TrialOrientation.LANDSCAPE, TestActivity.resolveTrialOrientation(legacyLand, 1080, 2400))
+
+        // Global-only task (no coordinates, no ref) stays in CURRENT orientation
+        val globalOnly = ClickTask(
+            name = "BackOnly",
+            refWidth = 0,
+            refHeight = 0,
+            actions = mutableListOf(ClickAction(type = ActionType.GLOBAL_BACK))
+        )
+        assertEquals(TestActivity.TrialOrientation.CURRENT, TestActivity.resolveTrialOrientation(globalOnly, 1080, 2400))
+        assertFalse(TestActivity.needsOrientationFlip(TestActivity.TrialOrientation.CURRENT, 1080, 2400))
+    }
 }

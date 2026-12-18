@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -51,6 +52,8 @@ class TaskEditorActivity : Activity() {
     private var initialSnapshot: String = ""
     private var isNewTask: Boolean = false
     private var backCallback: Any? = null
+    private var overlayHiddenByEditor: Boolean = false
+    private var launchingTrialRun: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -248,34 +251,55 @@ class TaskEditorActivity : Activity() {
         loopRow.addView(stepper)
         metaCard.addView(loopRow)
 
-        // Optional resolution mismatch banner inside card
+        // Optional resolution / orientation hint banner inside card
         if (task.refWidth > 0 && task.refHeight > 0 && (task.refWidth != curW || task.refHeight != curH)) {
             metaCard.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
+            val sameOrientation = (task.refWidth > task.refHeight) == (curW > curH)
+            val schemeOrientLabel = if (task.refWidth > task.refHeight) "横屏" else "竖屏"
             val scaleRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(UiKit.dp(this@TaskEditorActivity, 16), UiKit.dp(this@TaskEditorActivity, 10), UiKit.dp(this@TaskEditorActivity, 14), UiKit.dp(this@TaskEditorActivity, 10))
             }
             val scaleHint = TextView(this).apply {
-                text = "基准 ${task.refWidth}×${task.refHeight}（当前 ${curW}×${curH}）"
+                text = if (sameOrientation) {
+                    "基准 ${task.refWidth}×${task.refHeight}（当前 ${curW}×${curH}）"
+                } else {
+                    "${schemeOrientLabel}方案 ${task.refWidth}×${task.refHeight} · 点「试运行」自动切${schemeOrientLabel}测试"
+                }
                 textSize = 12f
-                setTextColor(UiKit.IOS_ORANGE)
+                setTextColor(if (sameOrientation) UiKit.IOS_ORANGE else UiKit.IOS_BLUE)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val scaleBtn = TextView(this).apply {
-                text = "按比例适配"
+                text = if (sameOrientation) "按比例适配" else "转为${if (curW > curH) "横屏" else "竖屏"}"
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(UiKit.IOS_BLUE)
                 background = UiKit.roundedBg(UiKit.IOS_BLUE_LIGHT, UiKit.dpF(this@TaskEditorActivity, 12f))
                 setPadding(UiKit.dp(this@TaskEditorActivity, 10), UiKit.dp(this@TaskEditorActivity, 5), UiKit.dp(this@TaskEditorActivity, 10), UiKit.dp(this@TaskEditorActivity, 5))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = UiKit.dp(this@TaskEditorActivity, 8)
+                }
                 UiKit.attachPressBounce(this, pressedScale = 0.92f)
                 setOnClickListener {
-                    task = task.scaledTo(curW, curH)
-                    renderSteps()
-                    scaleHint.text = "✓ 已按比例换算至 ${curW}×${curH}（点击 ✓ 保存）"
-                    scaleHint.setTextColor(UiKit.IOS_GREEN)
-                    Toast.makeText(this@TaskEditorActivity, "已按比例换算所有步骤坐标至 ${curW}×${curH}", Toast.LENGTH_SHORT).show()
+                    fun applyScale() {
+                        task = task.scaledTo(curW, curH)
+                        renderSteps()
+                        scaleHint.text = "✓ 已按比例换算至 ${curW}×${curH}（点击 ✓ 保存）"
+                        scaleHint.setTextColor(UiKit.IOS_GREEN)
+                        Toast.makeText(this@TaskEditorActivity, "已按比例换算所有步骤坐标至 ${curW}×${curH}", Toast.LENGTH_SHORT).show()
+                    }
+                    if (sameOrientation) {
+                        applyScale()
+                    } else {
+                        AlertDialog.Builder(this@TaskEditorActivity)
+                            .setTitle("确认跨方向换算坐标？")
+                            .setMessage("当前是${schemeOrientLabel}方案（${task.refWidth}×${task.refHeight}），如果只是想测试它，直接点底部「试运行」就会自动旋转画布测试，无需改动原键位。\n\n确定要将坐标改写为 ${curW}×${curH} 吗？")
+                            .setPositiveButton("确认换算") { _, _ -> applyScale() }
+                            .setNegativeButton("取消", null)
+                            .show()
+                    }
                 }
             }
             scaleRow.addView(scaleHint)
@@ -348,10 +372,20 @@ class TaskEditorActivity : Activity() {
             addView(contentCol)
         }
 
-        // 5. Bottom Full-Width Apple Blue Gradient Pill CTA ("▶ 试运行")
+        // 5. Bottom Full-Width Apple Blue Gradient Pill CTA ("▶ 试运行" -> jumps directly into TestActivity with auto-orientation & overlay)
         val launchOverlayCta = UiKit.makeIosPrimaryCta(this, "试运行", AppleIconType.PLAY) {
             val (sw, sh) = TaskStore.screenSize(this)
-            val boundsErr = GestureEngine.validateTaskBounds(task, sw, sh)
+            val trialOrient = TestActivity.resolveTrialOrientation(task, sw, sh)
+            val (targetW, targetH) = TestActivity.resolveTargetScreenSize(trialOrient, sw, sh)
+            val taskForValidation = if (task.refWidth > 0 && task.refHeight > 0 &&
+                (task.refWidth != targetW || task.refHeight != targetH) &&
+                (task.refWidth > task.refHeight) == (targetW > targetH)
+            ) {
+                task.scaledTo(targetW, targetH)
+            } else {
+                task
+            }
+            val boundsErr = GestureEngine.validateTaskBounds(taskForValidation, targetW, targetH)
             if (boundsErr != null) {
                 Toast.makeText(this, boundsErr, Toast.LENGTH_LONG).show()
                 return@makeIosPrimaryCta
@@ -360,14 +394,22 @@ class TaskEditorActivity : Activity() {
             val svc = ClickerAccessibilityService.instance
             if (svc == null) {
                 Toast.makeText(this, "已保存并设为当前方案，但尚未开启无障碍服务", Toast.LENGTH_SHORT).show()
-            } else if (svc.isTaskRunning && svc.currentOverlayTask?.id == task.id) {
+                return@makeIosPrimaryCta
+            }
+            if (svc.isTaskRunning && svc.currentOverlayTask?.id == task.id) {
                 Toast.makeText(this, "已保存修改，当前任务正在运行中（未中断，停止后自动生效）", Toast.LENGTH_LONG).show()
                 finish()
-            } else {
-                svc.showTaskOverlay(task)
-                Toast.makeText(this, "已切换为「${task.name}」并启动悬浮窗", Toast.LENGTH_SHORT).show()
-                finish()
+                return@makeIosPrimaryCta
             }
+            launchingTrialRun = true
+            val intent = Intent(this, TestActivity::class.java).apply {
+                putExtra(TestActivity.EXTRA_TRIAL_TASK_ID, task.id)
+                putExtra(TestActivity.EXTRA_AUTO_LAUNCH_OVERLAY, true)
+            }
+            startActivity(intent)
+            @Suppress("DEPRECATION")
+            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+            finish()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(columnWidth, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = UiKit.dp(this@TaskEditorActivity, 8)
@@ -402,7 +444,30 @@ class TaskEditorActivity : Activity() {
         outState.putBoolean(STATE_IS_NEW_TASK, isNewTask)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Auto-hide any open idle floating sidebar & markers so they never obscure the editor form
+        val svc = ClickerAccessibilityService.instance
+        if (svc != null && svc.isOverlayShowing && !svc.isTaskRunning && !svc.isTaskPaused) {
+            if (svc.setOverlayTemporarilyHidden(true)) {
+                overlayHiddenByEditor = true
+            }
+        }
+    }
+
+    override fun onPause() {
+        if (overlayHiddenByEditor && !launchingTrialRun && !isChangingConfigurations) {
+            ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+            overlayHiddenByEditor = false
+        }
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        if (overlayHiddenByEditor && !launchingTrialRun && !isChangingConfigurations) {
+            ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+            overlayHiddenByEditor = false
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (backCallback as? OnBackInvokedCallback)?.let {
                 runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }

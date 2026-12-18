@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -11,6 +12,8 @@ import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -19,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.pure.clicker.data.TaskStore
+import com.pure.clicker.model.ActionType
 import com.pure.clicker.model.ClickTask
 import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.ui.AppleIconType
@@ -30,6 +34,7 @@ import java.util.Locale
 
 class TestActivity : Activity() {
 
+    private lateinit var orientPill: TextView
     private lateinit var tvCountMain: TextView
     private lateinit var tvCountTotal: TextView
     private lateinit var tvTpsMain: TextView
@@ -43,6 +48,12 @@ class TestActivity : Activity() {
     private lateinit var capsulePlayIcon: AppleIconView
 
     private var latestCanvasCount = 0
+    private var pendingOverlayTaskId: String? = null
+    private var pendingAutoStartAfterOrient: Boolean = false
+    private var trialOverlayConsumed: Boolean = false
+    private var orientationAutoSwitched: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingRotateFallback: Runnable? = null
 
     private val serviceListener: () -> Unit = {
         runOnUiThread {
@@ -58,6 +69,31 @@ class TestActivity : Activity() {
 
         val (sw, sh) = TaskStore.screenSize(this)
         val isLandscape = sw > sh
+        val narrowPortrait = !isLandscape && (sw / resources.displayMetrics.density.coerceAtLeast(1f) < 400f)
+
+        if (savedInstanceState != null) {
+            pendingOverlayTaskId = savedInstanceState.getString(STATE_PENDING_TASK_ID)
+            pendingAutoStartAfterOrient = savedInstanceState.getBoolean(STATE_PENDING_AUTO_START, false)
+            trialOverlayConsumed = savedInstanceState.getBoolean(STATE_TRIAL_CONSUMED, false)
+            orientationAutoSwitched = savedInstanceState.getBoolean(STATE_ORIENT_AUTO_SWITCHED, false)
+        } else if (intent.getBooleanExtra(EXTRA_AUTO_LAUNCH_OVERLAY, false)) {
+            val explicitId = intent.getStringExtra(EXTRA_TRIAL_TASK_ID)
+            pendingOverlayTaskId = explicitId ?: TaskStore.getActiveTask(this)?.id
+            trialOverlayConsumed = false
+        }
+
+        // If entering Trial Run for a scheme whose orientation differs from current display, auto-rotate first!
+        val pendingTask = if (!trialOverlayConsumed) {
+            pendingOverlayTaskId?.let { TaskStore.getTask(this, it) }
+        } else null
+        var waitingForOrientationFlip = false
+        if (pendingTask != null) {
+            val desired = resolveTrialOrientation(pendingTask, sw, sh)
+            if (needsOrientationFlip(desired, sw, sh) && !orientationAutoSwitched) {
+                waitingForOrientationFlip = true
+                requestOrientationForTask(pendingTask, desired, autoStart = pendingAutoStartAfterOrient)
+            }
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -70,7 +106,7 @@ class TestActivity : Activity() {
             extraBottomDp = if (isLandscape) 8 else 14
         )
 
-        // 1. Minimal Dark Glass Navigation Header (true dead-center "点击测试" + frosted right controls)
+        // 1. Minimal Dark Glass Navigation Header (< + orient toggle ... "点击测试" ... 清空 + 呼出浮窗 + ···)
         val header = FrameLayout(this).apply {
             setPadding(0, 0, 0, UiKit.dp(this@TestActivity, if (isLandscape) 6 else 12))
         }
@@ -88,21 +124,36 @@ class TestActivity : Activity() {
         }
         val titleTv = TextView(this).apply {
             text = "点击测试"
-            textSize = 17f
+            textSize = if (narrowPortrait) 15.5f else 17f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
         }
         fun darkPill(label: String, bg: Int, fg: Int, onClick: () -> Unit): TextView = TextView(this).apply {
             text = label
-            textSize = 11.5f
+            textSize = if (narrowPortrait) 11f else 11.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(fg)
             background = UiKit.roundedBg(bg, UiKit.dpF(this@TestActivity, 16f), UiKit.dp(this@TestActivity, 1), 0x26FFFFFF)
-            setPadding(UiKit.dp(this@TestActivity, 9), UiKit.dp(this@TestActivity, 5), UiKit.dp(this@TestActivity, 9), UiKit.dp(this@TestActivity, 5))
+            val ph = UiKit.dp(this@TestActivity, if (narrowPortrait) 7 else 9)
+            setPadding(ph, UiKit.dp(this@TestActivity, 5), ph, UiKit.dp(this@TestActivity, 5))
             UiKit.attachPressBounce(this, pressedScale = 0.92f)
             setOnClickListener { onClick() }
         }
+        val leftActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        orientPill = darkPill(if (isLandscape) "切竖屏" else "切横屏", 0x1EFFFFFF, 0xFFE2E8F0.toInt()) {
+            toggleCanvasOrientation()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = UiKit.dp(this@TestActivity, 6)
+            }
+        }
+        leftActions.addView(backCircle, LinearLayout.LayoutParams(UiKit.dp(this, 36), UiKit.dp(this, 36)))
+        leftActions.addView(orientPill)
+
         val rightActions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -114,7 +165,7 @@ class TestActivity : Activity() {
                 marginEnd = UiKit.dp(this@TestActivity, 5)
             }
         }
-        val overlayPill = darkPill("呼出浮窗", 0x44007AFF, 0xFF7DD3FC.toInt()) {
+        val overlayPill = darkPill(if (narrowPortrait) "浮窗" else "呼出浮窗", 0x44007AFF, 0xFF7DD3FC.toInt()) {
             onOpenOverlayClicked()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -137,7 +188,7 @@ class TestActivity : Activity() {
         rightActions.addView(overlayPill)
         rightActions.addView(moreCircle)
 
-        header.addView(backCircle, FrameLayout.LayoutParams(UiKit.dp(this, 36), UiKit.dp(this, 36), Gravity.START or Gravity.CENTER_VERTICAL))
+        header.addView(leftActions, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL))
         header.addView(titleTv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         header.addView(rightActions, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL))
 
@@ -252,6 +303,24 @@ class TestActivity : Activity() {
         setContentView(root)
 
         refreshLiveStatus()
+
+        if (pendingTask != null && !waitingForOrientationFlip) {
+            // After an auto-rotation flip, let Android finish the ~320ms rotation transition before attaching overlay
+            val launchDelayMs = if (orientationAutoSwitched) 360L else 60L
+            root.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    launchPendingTrialOverlay(pendingTask)
+                }
+            }, launchDelayMs)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_PENDING_TASK_ID, pendingOverlayTaskId)
+        outState.putBoolean(STATE_PENDING_AUTO_START, pendingAutoStartAfterOrient)
+        outState.putBoolean(STATE_TRIAL_CONSUMED, trialOverlayConsumed)
+        outState.putBoolean(STATE_ORIENT_AUTO_SWITCHED, orientationAutoSwitched)
     }
 
     override fun onResume() {
@@ -263,6 +332,15 @@ class TestActivity : Activity() {
     override fun onPause() {
         ClickerAccessibilityService.removeStateListener(serviceListener)
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        pendingRotateFallback?.let { mainHandler.removeCallbacks(it) }
+        pendingRotateFallback = null
+        if (!isChangingConfigurations) {
+            ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
+        }
+        super.onDestroy()
     }
 
     private fun buildBottomGlassCapsule(isLandscape: Boolean): LinearLayout {
@@ -351,7 +429,64 @@ class TestActivity : Activity() {
 
     private fun expectedTotalForTask(task: ClickTask?): Int = expectedCanvasGestures(task)
 
+    enum class TrialOrientation { LANDSCAPE, PORTRAIT, CURRENT }
+
     companion object {
+        const val EXTRA_TRIAL_TASK_ID = "trial_task_id"
+        const val EXTRA_AUTO_LAUNCH_OVERLAY = "auto_launch_overlay"
+        private const val STATE_PENDING_TASK_ID = "state_pending_task_id"
+        private const val STATE_PENDING_AUTO_START = "state_pending_auto_start"
+        private const val STATE_TRIAL_CONSUMED = "state_trial_consumed"
+        private const val STATE_ORIENT_AUTO_SWITCHED = "state_orient_auto_switched"
+
+        /**
+         * Determines the ideal canvas orientation for testing a scheme:
+         * 1. Explicit reference resolution (refWidth vs refHeight) when recorded.
+         * 2. Coordinate inference fallback when refWidth/refHeight is unset.
+         */
+        fun resolveTrialOrientation(task: ClickTask?, screenW: Int, screenH: Int): TrialOrientation {
+            if (task == null) return TrialOrientation.CURRENT
+            if (task.refWidth > 0 && task.refHeight > 0 && task.refWidth != task.refHeight) {
+                return if (task.refWidth > task.refHeight) TrialOrientation.LANDSCAPE else TrialOrientation.PORTRAIT
+            }
+            val pts = mutableListOf<Pair<Float, Float>>()
+            for (a in task.actions) {
+                if (!a.type.needsMarker) continue
+                when (a.type) {
+                    ActionType.MULTI_TOUCH -> {
+                        if (a.multiPoints.isEmpty()) pts.add(a.x to a.y)
+                        else a.multiPoints.forEach { pts.add(it.x to it.y) }
+                    }
+                    ActionType.SWIPE -> {
+                        pts.add(a.x to a.y)
+                        pts.add(a.endX to a.endY)
+                    }
+                    else -> pts.add(a.x to a.y)
+                }
+            }
+            if (pts.isEmpty()) return TrialOrientation.CURRENT
+            val shortSide = minOf(screenW, screenH).toFloat()
+            val maxX = pts.maxOf { it.first }
+            val maxY = pts.maxOf { it.second }
+            return when {
+                maxX > shortSide && maxY <= shortSide -> TrialOrientation.LANDSCAPE
+                maxY > shortSide && maxX <= shortSide -> TrialOrientation.PORTRAIT
+                else -> TrialOrientation.CURRENT
+            }
+        }
+
+        fun resolveTargetScreenSize(orientation: TrialOrientation, screenW: Int, screenH: Int): Pair<Int, Int> = when (orientation) {
+            TrialOrientation.LANDSCAPE -> maxOf(screenW, screenH) to minOf(screenW, screenH)
+            TrialOrientation.PORTRAIT -> minOf(screenW, screenH) to maxOf(screenW, screenH)
+            TrialOrientation.CURRENT -> screenW to screenH
+        }
+
+        fun needsOrientationFlip(orientation: TrialOrientation, screenW: Int, screenH: Int): Boolean = when (orientation) {
+            TrialOrientation.LANDSCAPE -> screenW < screenH
+            TrialOrientation.PORTRAIT -> screenW > screenH
+            TrialOrientation.CURRENT -> false
+        }
+
         /**
          * Calculates expected touch events received by ClickTestCanvasView for a finite-loop task:
          * DOUBLE_CLICK dispatches 2 touches per repeat; GLOBAL_BACK/GLOBAL_HOME dispatch 0 canvas touches.
@@ -362,9 +497,9 @@ class TestActivity : Activity() {
             for (a in task.actions) {
                 val rep = a.repeatCount.coerceAtLeast(1).toLong()
                 perLoop += when (a.type) {
-                    com.pure.clicker.model.ActionType.DOUBLE_CLICK -> rep * 2L
-                    com.pure.clicker.model.ActionType.GLOBAL_BACK,
-                    com.pure.clicker.model.ActionType.GLOBAL_HOME -> 0L
+                    ActionType.DOUBLE_CLICK -> rep * 2L
+                    ActionType.GLOBAL_BACK,
+                    ActionType.GLOBAL_HOME -> 0L
                     else -> rep
                 }
             }
@@ -373,10 +508,140 @@ class TestActivity : Activity() {
         }
     }
 
+    private fun requestOrientationForTask(task: ClickTask, desired: TrialOrientation, autoStart: Boolean) {
+        pendingOverlayTaskId = task.id
+        pendingAutoStartAfterOrient = autoStart
+        trialOverlayConsumed = false
+        orientationAutoSwitched = true
+
+        val targetOrient = if (desired == TrialOrientation.LANDSCAPE) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
+        requestedOrientation = targetOrient
+
+        // Fallback if host emulator / split-screen window refuses orientation change
+        pendingRotateFallback?.let { mainHandler.removeCallbacks(it) }
+        val fallback = Runnable {
+            if (isFinishing || isDestroyed || isChangingConfigurations || trialOverlayConsumed) return@Runnable
+            val (curW, curH) = TaskStore.screenSize(this)
+            if (!needsOrientationFlip(desired, curW, curH)) {
+                launchPendingTrialOverlay(task)
+            } else {
+                handleLockedOrientationFallback(task, desired)
+            }
+        }
+        pendingRotateFallback = fallback
+        mainHandler.postDelayed(fallback, 700L)
+    }
+
+    private fun handleLockedOrientationFallback(task: ClickTask, desired: TrialOrientation) {
+        pendingOverlayTaskId = null
+        val wantAutoStart = pendingAutoStartAfterOrient
+        pendingAutoStartAfterOrient = false
+        trialOverlayConsumed = true
+        val svc = ClickerAccessibilityService.instance
+        svc?.setOverlayTemporarilyHidden(false)
+        val wantLabel = if (desired == TrialOrientation.LANDSCAPE) "横屏" else "竖屏"
+        val (curW, curH) = TaskStore.screenSize(this)
+        AlertDialog.Builder(this)
+            .setTitle("当前窗口未自动切换$wantLabel")
+            .setMessage("「${task.name}」为${wantLabel}键位方案（${task.refWidth}×${task.refHeight}），当前窗口被系统或模拟器锁定在 ${curW}×${curH}。你可以手动旋转设备，或按当前画面比例临时试运行（不会修改原保存方案）。")
+            .setPositiveButton("临时按比例试运行") { _, _ ->
+                val tempScaled = task.scaledTo(curW, curH)
+                if (svc != null) {
+                    svc.showTaskOverlay(tempScaled)
+                    if (wantAutoStart) svc.startTask(tempScaled)
+                    refreshLiveStatus()
+                }
+            }
+            .setNeutralButton("仍直接打开浮窗") { _, _ ->
+                if (svc != null) {
+                    svc.showTaskOverlay(task)
+                    refreshLiveStatus()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun launchPendingTrialOverlay(task: ClickTask) {
+        if (trialOverlayConsumed) return
+        pendingRotateFallback?.let { mainHandler.removeCallbacks(it) }
+        pendingRotateFallback = null
+        pendingOverlayTaskId = null
+        val wantAutoStart = pendingAutoStartAfterOrient
+        pendingAutoStartAfterOrient = false
+        trialOverlayConsumed = true
+
+        val svc = ClickerAccessibilityService.instance
+        if (svc == null) {
+            Toast.makeText(this, "请先在首页开启无障碍服务", Toast.LENGTH_SHORT).show()
+            return
+        }
+        svc.setOverlayTemporarilyHidden(false)
+        svc.showTaskOverlay(task)
+        if (wantAutoStart) {
+            // Give WindowManager a brief settle window so markers commit FLAG_NOT_TOUCHABLE cleanly before first tap
+            mainHandler.postDelayed({
+                if (!isFinishing && !isDestroyed && ClickerAccessibilityService.instance === svc) {
+                    svc.startTask(task)
+                    refreshLiveStatus()
+                }
+            }, 220L)
+        } else {
+            val (curW, curH) = TaskStore.screenSize(this)
+            val orientNote = if (orientationAutoSwitched) {
+                "已自动切换${if (curW > curH) "横屏" else "竖屏"}并加载"
+            } else {
+                "已加载"
+            }
+            Toast.makeText(this, "${orientNote}「${task.name}」浮窗，点击 ▶ 开始试运行", Toast.LENGTH_SHORT).show()
+        }
+        refreshLiveStatus()
+    }
+
+    private fun toggleCanvasOrientation() {
+        val svc = ClickerAccessibilityService.instance
+        if (svc != null && (svc.isTaskRunning || svc.isTaskPaused)) {
+            svc.stopTask()
+        }
+        val (sw, sh) = TaskStore.screenSize(this)
+        val targetIsLandscape = sw <= sh
+        requestedOrientation = if (targetIsLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
+        mainHandler.postDelayed({
+            if (isFinishing || isDestroyed || isChangingConfigurations) return@postDelayed
+            val (nw, nh) = TaskStore.screenSize(this)
+            if ((nw > nh) != targetIsLandscape) {
+                Toast.makeText(this, "当前模拟器/分屏窗口不支持强制旋转", Toast.LENGTH_SHORT).show()
+            }
+        }, 650L)
+    }
+
     private fun refreshLiveStatus() {
         val svc = ClickerAccessibilityService.instance
         val activeTask = (if (svc?.isOverlayShowing == true) svc.currentOverlayTask else null)
             ?: TaskStore.getActiveTask(this)
+        val (sw, sh) = TaskStore.screenSize(this)
+        val isLandscape = sw > sh
+        if (::orientPill.isInitialized) {
+            val desired = resolveTrialOrientation(activeTask, sw, sh)
+            val mismatch = needsOrientationFlip(desired, sw, sh)
+            val targetLabel = if (isLandscape) "切竖屏" else "切横屏"
+            orientPill.text = if (mismatch) "↻ $targetLabel" else targetLabel
+            orientPill.setTextColor(if (mismatch) 0xFFFDE68A.toInt() else 0xFFE2E8F0.toInt())
+            orientPill.background = UiKit.roundedBg(
+                if (mismatch) 0x55F59E0B else 0x1EFFFFFF,
+                UiKit.dpF(this, 16f),
+                UiKit.dp(this, 1),
+                if (mismatch) 0x88F59E0B.toInt() else 0x26FFFFFF
+            )
+        }
         val expected = expectedTotalForTask(activeTask)
         tvCountTotal.text = if (expected > 0) " / $expected" else " 次"
 
@@ -411,7 +676,11 @@ class TestActivity : Activity() {
                 capsuleStatusTv.text = if (svc == null) "无障碍未开启" else "就绪"
                 capsuleSubTv.text = if (activeTask != null) {
                     val loopLabel = if (activeTask.loopCount == 0) "无限" else "共 ${activeTask.loopCount} 轮"
-                    "${activeTask.name} · $loopLabel"
+                    val desired = resolveTrialOrientation(activeTask, sw, sh)
+                    val orientHint = if (needsOrientationFlip(desired, sw, sh)) {
+                        " · 将自动切${if (desired == TrialOrientation.LANDSCAPE) "横屏" else "竖屏"}"
+                    } else ""
+                    "${activeTask.name} · $loopLabel$orientHint"
                 } else {
                     "暂无方案，请先返回首页创建"
                 }
@@ -435,15 +704,28 @@ class TestActivity : Activity() {
             Toast.makeText(this, "「$runningName」正在运行中，未中断执行", Toast.LENGTH_SHORT).show()
             return
         }
+        val (sw, sh) = TaskStore.screenSize(this)
         if (svc.isOverlayShowing) {
+            val cur = svc.currentOverlayTask
+            val desired = resolveTrialOrientation(cur, sw, sh)
+            if (cur != null && needsOrientationFlip(desired, sw, sh)) {
+                requestOrientationForTask(cur, desired, autoStart = false)
+                return
+            }
+            svc.setOverlayTemporarilyHidden(false)
             svc.expandOverlayIfCollapsed()
-            val curName = svc.currentOverlayTask?.name ?: "当前方案"
+            val curName = cur?.name ?: "当前方案"
             Toast.makeText(this, "悬浮窗已开启（$curName）", Toast.LENGTH_SHORT).show()
             refreshLiveStatus()
             return
         }
         val active = TaskStore.getActiveTask(this)
         if (active != null) {
+            val desired = resolveTrialOrientation(active, sw, sh)
+            if (needsOrientationFlip(desired, sw, sh)) {
+                requestOrientationForTask(active, desired, autoStart = false)
+                return
+            }
             if (svc.isTaskPaused && svc.currentOverlayTask?.id == active.id) {
                 Toast.makeText(this, "「${active.name}」已暂停，可点击浮窗或下方 ▶ 继续", Toast.LENGTH_SHORT).show()
             } else {
@@ -471,6 +753,12 @@ class TestActivity : Activity() {
                     Toast.makeText(this, "暂无方案，请先创建方案", Toast.LENGTH_SHORT).show()
                     return
                 }
+                val (sw, sh) = TaskStore.screenSize(this)
+                val desired = resolveTrialOrientation(target, sw, sh)
+                if (needsOrientationFlip(desired, sw, sh)) {
+                    requestOrientationForTask(target, desired, autoStart = true)
+                    return
+                }
                 svc.startTask(target)
             }
         }
@@ -490,20 +778,23 @@ class TestActivity : Activity() {
     }
 
     private fun showMoreMenu() {
-        val items = arrayOf("清空测试统计", "呼出当前方案悬浮窗", "编辑当前方案", "关闭悬浮窗")
+        val (sw, sh) = TaskStore.screenSize(this)
+        val switchLabel = if (sw > sh) "切换竖屏测试" else "切换横屏测试"
+        val items = arrayOf("清空测试统计", "呼出当前方案悬浮窗", switchLabel, "编辑当前方案", "关闭悬浮窗")
         AlertDialog.Builder(this)
             .setTitle("点击测试选项")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> canvasView.resetStats()
                     1 -> onOpenOverlayClicked()
-                    2 -> {
+                    2 -> toggleCanvasOrientation()
+                    3 -> {
                         val active = TaskStore.getActiveTask(this)
                         if (active != null) {
                             startActivity(Intent(this, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, active.id))
                         }
                     }
-                    3 -> {
+                    4 -> {
                         ClickerAccessibilityService.instance?.hideOverlay()
                         refreshLiveStatus()
                     }

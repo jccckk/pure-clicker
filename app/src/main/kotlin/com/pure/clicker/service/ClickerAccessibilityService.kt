@@ -227,6 +227,9 @@ class ClickerAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun setOverlayTemporarilyHidden(hidden: Boolean): Boolean =
+        ::overlayController.isInitialized && overlayController.setTemporarilyHidden(hidden)
+
     /**
      * Keeps an open floating overlay synchronized whenever the same task is saved in TaskEditorActivity,
      * preventing a stale overlay from later overwriting the newly saved steps/loops.

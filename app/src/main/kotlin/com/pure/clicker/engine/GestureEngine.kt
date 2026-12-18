@@ -95,7 +95,7 @@ class GestureEngine(
         listener.onStateChanged(running = true, paused = false, currentLoop = currentLoop, currentStepIndex = stepIndex, totalDispatched = totalDispatched)
         Log.i(TAG, "Started task='${task.name}' actions=${task.actions.size} loops=${task.loopCount} maxRunSec=${settings.maxRunSeconds} shizuku=${settings.useShizukuElevation && ShizukuManager.isReady()}")
 
-        val startDelay = if (settings.countdownBeforeRun) 3000L else 80L
+        val startDelay = if (settings.countdownBeforeRun) 3000L else 120L
         if (settings.countdownBeforeRun) {
             listener.onError("3 秒后开始运行连点...")
         }

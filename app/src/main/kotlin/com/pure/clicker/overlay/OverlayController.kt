@@ -85,6 +85,29 @@ class OverlayController(
         }
     }
 
+    /**
+     * Temporarily hides or restores the floating sidebar & target markers (e.g. while the user is editing
+     * steps inside TaskEditorActivity so the overlay never obscures form controls).
+     */
+    fun setTemporarilyHidden(hidden: Boolean): Boolean {
+        if (controlBarView == null || isShutDown) return false
+        if (hidden) {
+            if (running || paused) return false
+            if (temporarilyHidden) return true
+            temporarilyHidden = true
+            dismissActiveDialog()
+            controlBarView?.visibility = View.GONE
+            applyMarkerVisibility()
+            return true
+        } else {
+            if (!temporarilyHidden) return false
+            temporarilyHidden = false
+            controlBarView?.visibility = View.VISIBLE
+            applyMarkerVisibility()
+            return true
+        }
+    }
+
     private fun uiContext(): Context {
         cachedWindowContext?.let { return it }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -131,6 +154,7 @@ class OverlayController(
     private var paused = false
     private var pausedDispatchedCount = 0L
     private var markersVisible = true
+    private var temporarilyHidden = false
     private var panelCollapsed = false
     private var collapsedByRun = false
 
@@ -501,6 +525,7 @@ class OverlayController(
         isUnsavedDraft = isBlankDraft && task.actions.isEmpty()
         startedAsBlankDraft = isBlankDraft
         pendingExternalTask = null
+        temporarilyHidden = false
         if (controlBarView == null) {
             // Sweep any stray/orphaned overlay windows before attaching a fresh control bar
             purgeAllTrackedWindows(service)
@@ -511,6 +536,8 @@ class OverlayController(
                 onOverlayStateChanged()
                 return false
             }
+        } else {
+            controlBarView?.visibility = View.VISIBLE
         }
         ensureTouchIndicator()
         ensureSwipeLinesOverlay()
@@ -518,6 +545,7 @@ class OverlayController(
             rebuildMarkers()
         } else {
             refreshSwipeLines()
+            applyMarkerVisibility()
         }
         updateControlBarUi()
         onOverlayStateChanged()
@@ -700,6 +728,7 @@ class OverlayController(
         isUnsavedDraft = false
         startedAsBlankDraft = false
         pendingExternalTask = null
+        temporarilyHidden = false
         running = false
         paused = false
         pausedDispatchedCount = 0L
@@ -1768,9 +1797,10 @@ class OverlayController(
     }
 
     private fun applyMarkerVisibility() {
-        val vis = if (markersVisible) View.VISIBLE else View.GONE
+        val showMarkers = markersVisible && !temporarilyHidden
+        val vis = if (showMarkers) View.VISIBLE else View.GONE
         for (m in markers) m.view.visibility = vis
-        swipeLinesView?.visibility = if (!running && markersVisible && hasSwipeAction()) View.VISIBLE else View.GONE
+        swipeLinesView?.visibility = if (!running && showMarkers && hasSwipeAction()) View.VISIBLE else View.GONE
     }
 
     private fun rebuildMarkers(overrideSizeDp: Int? = null) {
@@ -1960,6 +1990,8 @@ class OverlayController(
         val slop = UiKit.dpF(service, 8f)
 
         view.setOnTouchListener { _, ev ->
+            // Defense-in-depth: never open edit dialog or drag markers while engine is running/paused
+            if (running || paused) return@setOnTouchListener false
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = ev.rawX
