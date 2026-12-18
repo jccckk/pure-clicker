@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import com.pure.clicker.BuildConfig
+import com.pure.clicker.ui.AppleMotion
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
@@ -68,13 +69,14 @@ object BuildInfo {
 
     fun showAboutDialog(activity: Activity) {
         val info = fullCopyableReport(activity)
-        AlertDialog.Builder(activity)
+        val dlg = AlertDialog.Builder(activity)
             .setTitle("关于纯净连点器")
             .setMessage(
                 "$info\n\n极简零广告连点器：无联网权限、无 .so 动态库，仅申请手势派发能力，不读取任何屏幕隐私内容。"
             )
             .setPositiveButton("复制构建编号") { _, _ -> copyBuildInfo(activity) }
             .setNegativeButton("关闭", null)
-            .show()
+            .create()
+        AppleMotion.showDepthDialog(activity, dlg)
     }
 }

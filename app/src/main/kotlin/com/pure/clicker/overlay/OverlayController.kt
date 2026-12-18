@@ -1,6 +1,5 @@
 package com.pure.clicker.overlay
 
-import android.animation.LayoutTransition
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.app.Dialog
@@ -28,8 +27,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
@@ -41,6 +38,7 @@ import com.pure.clicker.model.ClickTask
 import com.pure.clicker.model.GlobalSettings
 import com.pure.clicker.model.Point2D
 import com.pure.clicker.shizuku.ShizukuManager
+import com.pure.clicker.ui.AppleMotion
 import com.pure.clicker.ui.MarkerSizeControlView
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.InputBounds
@@ -816,9 +814,7 @@ class OverlayController(
         val rail = LinearLayout(ctx).apply {
             orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = if (horizontal) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
-            layoutTransition = LayoutTransition().apply {
-                setDuration(180L)
-            }
+            layoutTransition = AppleMotion.createSmoothListLayoutTransition(service)
         }
         controlBarRail = rail
 
@@ -1104,13 +1100,19 @@ class OverlayController(
             foldDividerView = null
             return false
         }
-        rail.animate()
-            .scaleX(1f)
-            .scaleY(1f)
-            .alpha(1f)
-            .setDuration(260L)
-            .setInterpolator(OvershootInterpolator(1.6f))
-            .start()
+        if (AppleMotion.isReducedMotion(service)) {
+            rail.scaleX = 1f
+            rail.scaleY = 1f
+            rail.alpha = 1f
+        } else {
+            rail.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(AppleMotion.DURATION_MICRO_MS)
+                .setInterpolator(AppleMotion.springInterpolator())
+                .start()
+        }
         controlBarView = rail
         controlBarParams = lp
         lastObservedLandscape = horizontal
@@ -1126,20 +1128,30 @@ class OverlayController(
         val box = middleToolsContainer
         if (box != null) {
             box.animate().withEndAction(null).cancel()
+            val collapseDur = AppleMotion.effectiveDuration(service, 150L)
+            val expandDur = AppleMotion.effectiveDuration(service, AppleMotion.DURATION_MICRO_MS)
             if (collapsed) {
-                box.animate()
-                    .alpha(0f)
-                    .setDuration(140L)
-                    .withEndAction {
-                        if (!panelCollapsed || controlBarView == null) return@withEndAction
-                        box.visibility = View.GONE
-                        val v = controlBarView
-                        val lp = controlBarParams
-                        if (v != null && lp != null) safeUpdate(v, lp)
-                    }
-                    .start()
+                if (collapseDur <= 0L) {
+                    box.alpha = 0f
+                    box.visibility = View.GONE
+                    val v = controlBarView
+                    val lp = controlBarParams
+                    if (v != null && lp != null) safeUpdate(v, lp)
+                } else {
+                    box.animate()
+                        .alpha(0f)
+                        .setDuration(collapseDur)
+                        .setInterpolator(AppleMotion.appleCurve())
+                        .withEndAction {
+                            if (!panelCollapsed || controlBarView == null) return@withEndAction
+                            box.visibility = View.GONE
+                            val v = controlBarView
+                            val lp = controlBarParams
+                            if (v != null && lp != null) safeUpdate(v, lp)
+                        }
+                        .start()
+                }
             } else {
-                box.alpha = 0f
                 box.visibility = View.VISIBLE
                 val v = controlBarView
                 val lp = controlBarParams
@@ -1147,11 +1159,16 @@ class OverlayController(
                     // Always re-apply current orientation density & clamp Y so bottom items (折叠) are never clipped
                     clampControlBarPosition(v, lp, collapsed = false)
                 }
-                box.animate()
-                    .alpha(1f)
-                    .setDuration(180L)
-                    .setInterpolator(DecelerateInterpolator())
-                    .start()
+                if (expandDur <= 0L) {
+                    box.alpha = 1f
+                } else {
+                    box.alpha = 0f
+                    box.animate()
+                        .alpha(1f)
+                        .setDuration(expandDur)
+                        .setInterpolator(AppleMotion.appleCurve())
+                        .start()
+                }
             }
         }
         foldBtn?.updateVisual(
@@ -1343,6 +1360,7 @@ class OverlayController(
             setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.CENTER)
         }
+        AppleMotion.animateOverlaySheetEnter(card)
         card.requestFocus()
         return dialog
     }
@@ -1790,9 +1808,11 @@ class OverlayController(
                 rebuildInlinePlanList()
                 schemeListPanel.visibility = View.VISIBLE
                 settingsFormGroup.visibility = View.GONE
+                AppleMotion.animateInlineReveal(schemeListPanel, fromOffsetDp = 6f)
             } else {
                 schemeListPanel.visibility = View.GONE
                 settingsFormGroup.visibility = View.VISIBLE
+                AppleMotion.animateInlineReveal(settingsFormGroup, fromOffsetDp = 6f)
             }
             (container.parent as? android.widget.ScrollView)?.scrollTo(0, 0)
             updateSwitchPlanPillLabel()
@@ -2163,7 +2183,20 @@ class OverlayController(
                 longPressed = true
                 (handle as? SidebarIconButton)?.setPressedVisual(false)
                 handle.animate().cancel()
-                handle.animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
+                val dur = AppleMotion.effectiveDuration(service, AppleMotion.DURATION_MICRO_MS)
+                if (dur <= 0L) {
+                    handle.scaleX = 1f
+                    handle.scaleY = 1f
+                    handle.alpha = 1f
+                } else {
+                    handle.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .alpha(1f)
+                        .setDuration(dur)
+                        .setInterpolator(AppleMotion.springInterpolator())
+                        .start()
+                }
                 onLongClick.invoke()
             }
         }
@@ -2185,12 +2218,17 @@ class OverlayController(
                     if (onClick != null || onLongClick != null) {
                         (v as? SidebarIconButton)?.setPressedVisual(true)
                         v.animate().cancel()
-                        v.animate()
-                            .scaleX(0.88f)
-                            .scaleY(0.88f)
-                            .setDuration(80L)
-                            .setInterpolator(DecelerateInterpolator())
-                            .start()
+                        if (AppleMotion.isReducedMotion(service)) {
+                            v.alpha = 0.88f
+                        } else {
+                            v.animate()
+                                .scaleX(0.96f)
+                                .scaleY(0.96f)
+                                .alpha(0.90f)
+                                .setDuration(AppleMotion.DURATION_PRESS_DOWN_MS)
+                                .setInterpolator(AppleMotion.appleCurve())
+                                .start()
+                        }
                     }
                     true
                 }
@@ -2207,7 +2245,20 @@ class OverlayController(
                             if (onClick != null || onLongClick != null) {
                                 (v as? SidebarIconButton)?.setPressedVisual(false)
                                 v.animate().cancel()
-                                v.animate().scaleX(1f).scaleY(1f).setDuration(100L).start()
+                                val dur = AppleMotion.effectiveDuration(service, AppleMotion.DURATION_MICRO_MS)
+                                if (dur <= 0L) {
+                                    v.scaleX = 1f
+                                    v.scaleY = 1f
+                                    v.alpha = 1f
+                                } else {
+                                    v.animate()
+                                        .scaleX(1f)
+                                        .scaleY(1f)
+                                        .alpha(1f)
+                                        .setDuration(dur)
+                                        .setInterpolator(AppleMotion.springInterpolator())
+                                        .start()
+                                }
                             }
                         }
                     }
@@ -2233,12 +2284,20 @@ class OverlayController(
                     if (onClick != null || onLongClick != null) {
                         (v as? SidebarIconButton)?.setPressedVisual(false)
                         v.animate().cancel()
-                        v.animate()
-                            .scaleX(1f)
-                            .scaleY(1f)
-                            .setDuration(260L)
-                            .setInterpolator(OvershootInterpolator(2.5f))
-                            .start()
+                        val dur = AppleMotion.effectiveDuration(service, AppleMotion.DURATION_MICRO_MS)
+                        if (dur <= 0L) {
+                            v.scaleX = 1f
+                            v.scaleY = 1f
+                            v.alpha = 1f
+                        } else {
+                            v.animate()
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .alpha(1f)
+                                .setDuration(dur)
+                                .setInterpolator(AppleMotion.springInterpolator())
+                                .start()
+                        }
                     }
                     val tapCompleted = ev.actionMasked == MotionEvent.ACTION_UP ||
                         (triggerOnCancelWhenRunning && running && ev.actionMasked == MotionEvent.ACTION_CANCEL)

@@ -29,6 +29,7 @@ import com.pure.clicker.model.ClickTask
 import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.ui.AppleIconType
 import com.pure.clicker.ui.AppleIconView
+import com.pure.clicker.ui.AppleMotion
 import com.pure.clicker.ui.ClickTestCanvasView
 import com.pure.clicker.ui.TouchStats
 import com.pure.clicker.ui.UiKit
@@ -424,9 +425,27 @@ class TestActivity : Activity() {
 
     private fun pulseCircle(view: View) {
         view.animate().cancel()
-        view.scaleX = 0.88f
-        view.scaleY = 0.88f
-        view.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+        if (AppleMotion.isReducedMotion(this)) {
+            view.scaleX = 1f
+            view.scaleY = 1f
+            view.alpha = 1f
+            return
+        }
+        view.scaleX = 0.96f
+        view.scaleY = 0.96f
+        view.alpha = 0.90f
+        view.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(1f)
+            .setDuration(AppleMotion.DURATION_MICRO_MS)
+            .setInterpolator(AppleMotion.springInterpolator())
+            .start()
+    }
+
+    override fun finish() {
+        super.finish()
+        AppleMotion.applyPopTransition(this)
     }
 
     override fun onDestroy() {
@@ -434,6 +453,7 @@ class TestActivity : Activity() {
         pendingRotateFallback = null
         runCatching { activeDialog?.dismiss() }
         activeDialog = null
+        AppleMotion.resetDepthBackdropImmediately(this)
         if (overlayHiddenByDialog && !transitioningToEditor && !isChangingConfigurations) {
             overlayHiddenByDialog = false
             ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
@@ -896,7 +916,7 @@ class TestActivity : Activity() {
         val svc = ClickerAccessibilityService.instance
         overlayHiddenByDialog = svc != null && svc.isOverlayShowing && !svc.isTaskRunning && !svc.isTaskPaused &&
             svc.setOverlayTemporarilyHidden(true)
-        dialog.setOnDismissListener {
+        val shown = AppleMotion.showDepthDialog(this, dialog) {
             if (activeDialog === dialog) activeDialog = null
             if (overlayHiddenByDialog) {
                 overlayHiddenByDialog = false
@@ -905,7 +925,7 @@ class TestActivity : Activity() {
                 }
             }
         }
-        runCatching { dialog.show() }.onFailure {
+        if (!shown) {
             if (activeDialog === dialog) activeDialog = null
             if (overlayHiddenByDialog) {
                 overlayHiddenByDialog = false
@@ -927,6 +947,7 @@ class TestActivity : Activity() {
                             keepOverlayHidden = true
                             transitioningToEditor = true
                             startActivity(Intent(this, TaskEditorActivity::class.java).putExtra(TaskEditorActivity.EXTRA_TASK_ID, active.id))
+                            AppleMotion.applyPushTransition(this)
                         } else {
                             Toast.makeText(this, "暂无方案可编辑", Toast.LENGTH_SHORT).show()
                         }

@@ -35,6 +35,7 @@ import com.pure.clicker.model.Point2D
 import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.ui.AppleIconType
 import com.pure.clicker.ui.AppleIconView
+import com.pure.clicker.ui.AppleMotion
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.InputBounds
 import org.json.JSONObject
@@ -346,12 +347,13 @@ class TaskEditorActivity : Activity() {
                     if (sameOrientation) {
                         applyScale()
                     } else {
-                        AlertDialog.Builder(this@TaskEditorActivity)
+                        val confirmDlg = AlertDialog.Builder(this@TaskEditorActivity)
                             .setTitle("确认跨方向换算坐标？")
                             .setMessage("当前是${schemeOrientLabel}方案（${task.refWidth}×${task.refHeight}），如果只是想测试它，直接点底部「试运行」就会自动旋转画布测试，无需改动原键位。\n\n确定要将坐标改写为 ${curW}×${curH} 吗？")
                             .setPositiveButton("确认换算") { _, _ -> applyScale() }
                             .setNegativeButton("取消", null)
-                            .show()
+                            .create()
+                        AppleMotion.showDepthDialog(this@TaskEditorActivity, confirmDlg)
                     }
                 }
             }
@@ -384,6 +386,7 @@ class TaskEditorActivity : Activity() {
         val stepsCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 0, padV = 4, elevationDp = 4f)
         stepsContainer = TimelineStepsLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            layoutTransition = AppleMotion.createSmoothListLayoutTransition(this@TaskEditorActivity)
         }
         stepsCard.addView(stepsContainer)
         stepsCard.addView(UiKit.makeIosDivider(this, insetStartDp = 16))
@@ -460,8 +463,7 @@ class TaskEditorActivity : Activity() {
                 putExtra(TestActivity.EXTRA_AUTO_LAUNCH_OVERLAY, true)
             }
             startActivity(intent)
-            @Suppress("DEPRECATION")
-            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+            AppleMotion.applyPushTransition(this)
             finish()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(columnWidth, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -517,9 +519,19 @@ class TaskEditorActivity : Activity() {
         super.onPause()
     }
 
+    override fun finish() {
+        super.finish()
+        if (launchingTrialRun) {
+            AppleMotion.applyPushTransition(this)
+        } else {
+            AppleMotion.applyPopTransition(this)
+        }
+    }
+
     override fun onDestroy() {
         runCatching { activeDialog?.dismiss() }
         activeDialog = null
+        AppleMotion.resetDepthBackdropImmediately(this)
         if (overlayHiddenByEditor && !launchingTrialRun && !isChangingConfigurations) {
             ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
             overlayHiddenByEditor = false
@@ -558,7 +570,7 @@ class TaskEditorActivity : Activity() {
             return
         }
         activeDialog?.dismiss()
-        activeDialog = AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle("有未保存的改动")
             .setMessage("当前方案草稿尚未保存，直接离开将丢失本次修改。")
             .setPositiveButton("保存并退出") { _, _ ->
@@ -569,7 +581,11 @@ class TaskEditorActivity : Activity() {
             }
             .setNeutralButton("继续编辑", null)
             .setNegativeButton("放弃改动") { _, _ -> finish() }
-            .show()
+            .create()
+        activeDialog = dlg
+        AppleMotion.showDepthDialog(this, dlg) {
+            if (activeDialog === dlg) activeDialog = null
+        }
     }
 
     private fun validateLoopCount(): Int? {
@@ -632,8 +648,31 @@ class TaskEditorActivity : Activity() {
         ActionType.GLOBAL_HOME -> "返回桌面 · 每轮 ${action.repeatCount} 次 · 延迟 ${action.delayBeforeMs} ms"
     }
 
+    private fun deleteStepSmoothly(idx: Int) {
+        if (idx !in task.actions.indices) return
+        task.actions.removeAt(idx)
+        updateStepSummaryLabel()
+        if (task.actions.isEmpty()) {
+            renderSteps()
+            return
+        }
+        if (idx < stepsContainer.childCount) {
+            stepsContainer.removeViewAt(idx)
+            stepsContainer.setShowTimeline(task.actions.size >= 2)
+            // Keep trailing divider clean on the new last row
+            val lastChild = stepsContainer.getChildAt(stepsContainer.childCount - 1) as? LinearLayout
+            if (lastChild != null && lastChild.childCount > 1) {
+                lastChild.removeViewAt(lastChild.childCount - 1)
+            }
+        } else {
+            renderSteps()
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun renderSteps() {
+        val savedTransition = stepsContainer.layoutTransition
+        stepsContainer.layoutTransition = null
         stepsContainer.removeAllViews()
         updateStepSummaryLabel()
         if (task.actions.isEmpty()) {
@@ -645,6 +684,7 @@ class TaskEditorActivity : Activity() {
                 gravity = Gravity.CENTER
                 setPadding(UiKit.dp(this@TaskEditorActivity, 16), UiKit.dp(this@TaskEditorActivity, 24), UiKit.dp(this@TaskEditorActivity, 16), UiKit.dp(this@TaskEditorActivity, 24))
             })
+            stepsContainer.layoutTransition = savedTransition ?: AppleMotion.createSmoothListLayoutTransition(this)
             return
         }
 
@@ -721,6 +761,7 @@ class TaskEditorActivity : Activity() {
                         val dy = ev.rawY - downRawY
                         if (!dragging && abs(dy) > slop) {
                             dragging = true
+                            stepsContainer.layoutTransition = null
                             rowWrapper.setBackgroundColor(0xFFF0F7FF.toInt())
                             rowWrapper.elevation = UiKit.dpF(this@TaskEditorActivity, 4f)
                         }
@@ -771,6 +812,7 @@ class TaskEditorActivity : Activity() {
             }
             stepsContainer.addView(rowWrapper)
         }
+        stepsContainer.layoutTransition = savedTransition ?: AppleMotion.createSmoothListLayoutTransition(this)
     }
 
     private fun showStepQuickMenu(idx: Int) {
@@ -792,14 +834,14 @@ class TaskEditorActivity : Activity() {
             }
         }
         options.add("删除此步骤"); actions.add {
-            task.actions.removeAt(idx)
-            renderSteps()
+            deleteStepSmoothly(idx)
         }
-        AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle("步骤 #${idx + 1} · ${task.actions[idx].type.label}")
             .setItems(options.toTypedArray()) { _, which -> actions[which]() }
             .setNegativeButton("取消", null)
-            .show()
+            .create()
+        AppleMotion.showDepthDialog(this, dlg)
     }
 
     private fun showAddStepDialog() {
@@ -811,16 +853,24 @@ class TaskEditorActivity : Activity() {
         val cy = coordH * 0.55f
         val labels = ActionType.entries.map { if (it == ActionType.AREA_CLICK) "区域随机点击" else it.label }.toTypedArray()
         activeDialog?.dismiss()
-        activeDialog = AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle("选择要添加的动作类型")
             .setItems(labels) { _, which ->
                 val type = ActionType.entries[which]
                 val action = ClickAction.createDefault(type, settings, cx, cy, coordW, coordH)
                 task.actions.add(action)
                 renderSteps()
+                val addedView = stepsContainer.getChildAt(stepsContainer.childCount - 1)
+                if (addedView != null) {
+                    AppleMotion.animateInlineReveal(addedView, fromOffsetDp = 6f)
+                }
             }
             .setNegativeButton("取消", null)
-            .show()
+            .create()
+        activeDialog = dlg
+        AppleMotion.showDepthDialog(this, dlg) {
+            if (activeDialog === dlg) activeDialog = null
+        }
     }
 
     private fun showStepEditDialog(idx: Int, action: ClickAction) {
@@ -929,15 +979,14 @@ class TaskEditorActivity : Activity() {
             .setView(scroll)
             .setPositiveButton("确定", null)
             .setNeutralButton("删除此步") { _, _ ->
-                if (idx in task.actions.indices) {
-                    task.actions.removeAt(idx)
-                    renderSteps()
-                }
+                deleteStepSmoothly(idx)
             }
             .setNegativeButton("取消", null)
             .create()
         activeDialog = dialog
-        dialog.show()
+        AppleMotion.showDepthDialog(this, dialog) {
+            if (activeDialog === dialog) activeDialog = null
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (action.type.needsMarker && action.type != ActionType.MULTI_TOUCH) {
                 val nx = etX?.text?.toString()?.toFloatOrNull()

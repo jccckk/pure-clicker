@@ -20,11 +20,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.view.animation.AccelerateDecelerateInterpolator
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -38,6 +34,7 @@ import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.shizuku.ShizukuManager
 import com.pure.clicker.ui.AppleIconType
 import com.pure.clicker.ui.AppleIconView
+import com.pure.clicker.ui.AppleMotion
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.BuildInfo
 
@@ -67,6 +64,7 @@ class MainActivity : Activity() {
     private lateinit var undoBar: LinearLayout
     private lateinit var undoLabelTv: TextView
 
+    private lateinit var tabIndicatorView: View
     private lateinit var tabClickerPill: LinearLayout
     private lateinit var tabClickerIcon: AppleIconView
     private lateinit var tabClickerText: TextView
@@ -661,6 +659,7 @@ class MainActivity : Activity() {
         plansListContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, UiKit.dp(this@MainActivity, 2), 0, UiKit.dp(this@MainActivity, 12))
+            layoutTransition = AppleMotion.createSmoothListLayoutTransition(this@MainActivity)
         }
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
@@ -884,7 +883,14 @@ class MainActivity : Activity() {
                                 activeSvc.hideOverlay()
                             }
                             refreshActivePlanCard()
-                            renderPlansList()
+                            if (card.parent === plansListContainer) {
+                                plansListContainer.removeView(card)
+                                if (plansListContainer.childCount == 0) {
+                                    renderPlansList()
+                                }
+                            } else {
+                                renderPlansList()
+                            }
                             showUndoBar(backup)
                         }
                         .setNegativeButton("取消", null)
@@ -938,14 +944,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildFloatingCapsuleDock(isLandscape: Boolean): LinearLayout {
-        val dock = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+    private fun buildFloatingCapsuleDock(isLandscape: Boolean): FrameLayout {
+        val pad = UiKit.dp(this, 5)
+        val dock = FrameLayout(this).apply {
             background = UiKit.roundedBg(0xFAFFFFFF.toInt(), UiKit.dpF(this@MainActivity, 30f), UiKit.dp(this@MainActivity, 1), 0xFFD6E0EE.toInt())
             UiKit.applySoftShadow(this, elevationDp = 8f, shadowTint = 0xFF94A3B8.toInt())
-            val p = UiKit.dp(this@MainActivity, 5)
-            setPadding(p, p, p, p)
+            setPadding(pad, pad, pad, pad)
+            clipChildren = true
             layoutParams = LinearLayout.LayoutParams(
                 if (isLandscape) UiKit.dp(this@MainActivity, 340) else LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -954,13 +959,28 @@ class MainActivity : Activity() {
             }
         }
 
+        val indicator = View(this).apply {
+            background = UiKit.roundedBg(UiKit.IOS_BLUE_LIGHT, UiKit.dpF(this@MainActivity, 24f))
+            layoutParams = FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START)
+        }
+        tabIndicatorView = indicator
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
         fun makeDockItem(icon: AppleIconType, label: String, onClick: () -> Unit): Triple<LinearLayout, AppleIconView, TextView> {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setPadding(0, UiKit.dp(this@MainActivity, if (isLandscape) 5 else 7), 0, UiKit.dp(this@MainActivity, if (isLandscape) 5 else 7))
-                UiKit.attachPressBounce(this, pressedScale = 0.92f)
+                UiKit.attachPressBounce(this, pressedScale = 0.96f)
                 setOnClickListener { onClick() }
             }
             val iv = AppleIconView(this, icon, 0xFF64748B.toInt(), 1.9f)
@@ -991,34 +1011,93 @@ class MainActivity : Activity() {
             openActivityAnimated(Intent(this, SettingsActivity::class.java))
         }
 
-        dock.addView(cPill)
-        dock.addView(pPill)
-        dock.addView(sPill)
+        row.addView(cPill)
+        row.addView(pPill)
+        row.addView(sPill)
+        row.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val rowW = right - left
+            val rowH = bottom - top
+            if (rowW > 0 && rowH > 0 && (rowW != oldRight - oldLeft || rowH != oldBottom - oldTop || indicator.width == 0)) {
+                val itemW = rowW / 3
+                val lp = indicator.layoutParams as FrameLayout.LayoutParams
+                if (lp.width != itemW || lp.height != rowH) {
+                    lp.width = itemW
+                    lp.height = rowH
+                    indicator.layoutParams = lp
+                }
+                indicator.animate().cancel()
+                indicator.translationX = (activeTab * itemW).toFloat()
+            }
+        }
+        dock.addView(indicator)
+        dock.addView(row)
         return dock
     }
 
     private fun switchTab(tabIndex: Int, animate: Boolean) {
+        val changed = activeTab != tabIndex
         activeTab = tabIndex
         val showHome = tabIndex == 0
-        homeTabContainer.visibility = if (showHome) View.VISIBLE else View.GONE
-        plansTabContainer.visibility = if (showHome) View.GONE else View.VISIBLE
+        val incoming = if (showHome) homeTabContainer else plansTabContainer
+        val outgoing = if (showHome) plansTabContainer else homeTabContainer
         if (!showHome) {
             renderPlansList()
         } else {
             refreshActivePlanCard()
         }
-        if (animate) {
-            val target = if (showHome) homeTabContainer else plansTabContainer
-            target.alpha = 0f
-            target.animate().alpha(1f).setDuration(180L).start()
+
+        incoming.animate().withEndAction(null).cancel()
+        outgoing.animate().withEndAction(null).cancel()
+
+        val reduced = AppleMotion.isReducedMotion(this)
+        if (animate && changed && !reduced) {
+            incoming.visibility = View.VISIBLE
+            if (incoming.alpha >= 0.99f) incoming.alpha = 0f
+            incoming.animate()
+                .alpha(1f)
+                .setDuration(AppleMotion.DURATION_TAB_MS)
+                .setInterpolator(AppleMotion.appleCurve())
+                .start()
+
+            if (outgoing.visibility == View.VISIBLE) {
+                outgoing.animate()
+                    .alpha(0f)
+                    .setDuration(140L)
+                    .setInterpolator(AppleMotion.appleCurve())
+                    .withEndAction {
+                        if (activeTab == tabIndex) {
+                            outgoing.visibility = View.GONE
+                            outgoing.alpha = 1f
+                        }
+                    }
+                    .start()
+            } else {
+                outgoing.visibility = View.GONE
+            }
+        } else {
+            incoming.alpha = 1f
+            incoming.visibility = View.VISIBLE
+            outgoing.alpha = 1f
+            outgoing.visibility = View.GONE
         }
 
-        val activeBg = UiKit.roundedBg(UiKit.IOS_BLUE_LIGHT, UiKit.dpF(this, 24f))
-        tabClickerPill.background = if (showHome) activeBg else null
+        val targetPill = if (showHome) tabClickerPill else tabPlansPill
+        if (::tabIndicatorView.isInitialized && targetPill.width > 0) {
+            val targetX = targetPill.left.toFloat()
+            tabIndicatorView.animate().cancel()
+            if (animate && !reduced) {
+                tabIndicatorView.animate()
+                    .translationX(targetX)
+                    .setDuration(AppleMotion.DURATION_TAB_MS)
+                    .setInterpolator(AppleMotion.springInterpolator())
+                    .start()
+            } else {
+                tabIndicatorView.translationX = targetX
+            }
+        }
+
         tabClickerIcon.setTint(if (showHome) UiKit.IOS_BLUE else 0xFF64748B.toInt())
         tabClickerText.setTextColor(if (showHome) UiKit.IOS_BLUE else 0xFF64748B.toInt())
-
-        tabPlansPill.background = if (!showHome) activeBg else null
         tabPlansIcon.setTint(if (!showHome) UiKit.IOS_BLUE else 0xFF64748B.toInt())
         tabPlansText.setTextColor(if (!showHome) UiKit.IOS_BLUE else 0xFF64748B.toInt())
     }
@@ -1082,13 +1161,31 @@ class MainActivity : Activity() {
             overlayHiddenByDialog = false
             ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
         }
+        AppleMotion.resetDepthBackdropImmediately(this)
         super.onDestroy()
     }
 
     private fun showUndoBar(deleted: ClickTask) {
         lastDeletedTask = deleted
         undoLabelTv.text = "已删除方案「${deleted.name}」"
-        undoBar.visibility = View.VISIBLE
+        undoBar.animate().withEndAction(null).cancel()
+        if (AppleMotion.isReducedMotion(this)) {
+            undoBar.alpha = 1f
+            undoBar.translationY = 0f
+            undoBar.visibility = View.VISIBLE
+        } else {
+            if (undoBar.visibility != View.VISIBLE) {
+                undoBar.alpha = 0f
+                undoBar.translationY = UiKit.dpF(this, 10f)
+                undoBar.visibility = View.VISIBLE
+            }
+            undoBar.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(AppleMotion.DURATION_MICRO_MS)
+                .setInterpolator(AppleMotion.appleCurve())
+                .start()
+        }
         undoHideRunnable?.let { mainHandler.removeCallbacks(it) }
         val r = Runnable { hideUndoBar() }
         undoHideRunnable = r
@@ -1098,18 +1195,42 @@ class MainActivity : Activity() {
     private fun hideUndoBar() {
         undoHideRunnable?.let { mainHandler.removeCallbacks(it) }
         undoHideRunnable = null
-        undoBar.visibility = View.GONE
+        undoBar.animate().withEndAction(null).cancel()
+        if (undoBar.visibility != View.VISIBLE) return
+        if (AppleMotion.isReducedMotion(this)) {
+            undoBar.visibility = View.GONE
+            undoBar.alpha = 1f
+            undoBar.translationY = 0f
+        } else {
+            undoBar.animate()
+                .alpha(0f)
+                .translationY(UiKit.dpF(this, 8f))
+                .setDuration(150L)
+                .setInterpolator(AppleMotion.appleCurve())
+                .withEndAction {
+                    undoBar.visibility = View.GONE
+                    undoBar.alpha = 1f
+                    undoBar.translationY = 0f
+                }
+                .start()
+        }
     }
 
     private fun openActivityAnimated(intent: Intent) {
         startActivity(intent)
-        @Suppress("DEPRECATION")
-        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+        AppleMotion.applyPushTransition(this)
     }
 
     private fun animateBannerVisibility(show: Boolean) {
-        permBanner.animate().cancel()
+        permBanner.animate().withEndAction(null).cancel()
+        val reduced = AppleMotion.isReducedMotion(this)
         if (show) {
+            if (reduced) {
+                permBanner.alpha = 1f
+                permBanner.translationY = 0f
+                permBanner.visibility = View.VISIBLE
+                return
+            }
             if (permBanner.visibility != View.VISIBLE) {
                 permBanner.alpha = 0f
                 permBanner.translationY = -UiKit.dpF(this, 8f)
@@ -1118,14 +1239,19 @@ class MainActivity : Activity() {
             permBanner.animate()
                 .alpha(1f)
                 .translationY(0f)
-                .setDuration(220L)
-                .setInterpolator(DecelerateInterpolator())
+                .setDuration(AppleMotion.DURATION_MICRO_MS)
+                .setInterpolator(AppleMotion.appleCurve())
                 .start()
         } else if (permBanner.visibility == View.VISIBLE) {
+            if (reduced) {
+                permBanner.visibility = View.GONE
+                return
+            }
             permBanner.animate()
                 .alpha(0f)
                 .translationY(-UiKit.dpF(this, 8f))
-                .setDuration(180L)
+                .setDuration(160L)
+                .setInterpolator(AppleMotion.appleCurve())
                 .withEndAction { permBanner.visibility = View.GONE }
                 .start()
         }
@@ -1190,12 +1316,16 @@ class MainActivity : Activity() {
             "检测到无障碍服务尚未开启。纯净连点器仅申请「手势派发」能力，不读取任何屏幕隐私信息；开启后提示将自动消失。"
         }
         val posBtn = if (enabledButUnbound) "去关闭再开启" else "立即开启"
-        autoPromptDialog = AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(msg)
             .setPositiveButton(posBtn) { _, _ -> tryAutoEnableOrOpenA11ySettings() }
             .setNegativeButton("稍后", null)
-            .show()
+            .create()
+        autoPromptDialog = dlg
+        AppleMotion.showDepthDialog(this, dlg) {
+            if (autoPromptDialog === dlg) autoPromptDialog = null
+        }
     }
 
     private fun tryAutoEnableOrOpenA11ySettings() {
@@ -1317,14 +1447,13 @@ class MainActivity : Activity() {
         val svc = ClickerAccessibilityService.instance
         overlayHiddenByDialog = svc != null && svc.isOverlayShowing && !svc.isTaskRunning && !svc.isTaskPaused &&
             svc.setOverlayTemporarilyHidden(true)
-        dialog.setOnDismissListener {
+        AppleMotion.showDepthDialog(this, dialog) {
             if (activeModalDialog === dialog) activeModalDialog = null
             if (overlayHiddenByDialog) {
                 overlayHiddenByDialog = false
                 ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
             }
         }
-        dialog.show()
     }
 
     /**
@@ -1409,36 +1538,19 @@ class MainActivity : Activity() {
             setWillNotDraw(false)
             isClickable = true
             isFocusable = true
-            setOnTouchListener { v, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        v.animate().cancel()
-                        v.animate()
-                            .scaleX(0.90f)
-                            .scaleY(0.90f)
-                            .setDuration(85L)
-                            .setInterpolator(DecelerateInterpolator())
-                            .start()
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.animate().cancel()
-                        v.animate()
-                            .scaleX(1f)
-                            .scaleY(1f)
-                            .setDuration(380L)
-                            .setInterpolator(OvershootInterpolator(3.1f))
-                            .start()
-                    }
-                }
-                false
-            }
+            AppleMotion.attachTactilePress(this, pressedScale = 0.96f)
         }
 
         fun triggerPulseRipple() {
             rippleAnim?.cancel()
+            if (AppleMotion.isReducedMotion(context)) {
+                rippleProgress = 1f
+                invalidate()
+                return
+            }
             rippleAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 520L
-                interpolator = DecelerateInterpolator()
+                duration = 340L
+                interpolator = AppleMotion.appleCurve()
                 addUpdateListener {
                     rippleProgress = it.animatedValue as Float
                     invalidate()
@@ -1453,7 +1565,7 @@ class MainActivity : Activity() {
             isRunning = running
             val targetMorph = if (active) 1f else 0f
 
-            if (!animate) {
+            if (!animate || AppleMotion.isReducedMotion(context)) {
                 morphAnim?.cancel()
                 morphProgress = targetMorph
                 colorBlend = targetMorph
@@ -1465,8 +1577,8 @@ class MainActivity : Activity() {
                 val startM = morphProgress
                 val startC = colorBlend
                 morphAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 300L
-                    interpolator = AccelerateDecelerateInterpolator()
+                    duration = AppleMotion.DURATION_TAB_MS
+                    interpolator = AppleMotion.appleCurve()
                     addUpdateListener {
                         val f = it.animatedValue as Float
                         morphProgress = startM + (targetMorph - startM) * f

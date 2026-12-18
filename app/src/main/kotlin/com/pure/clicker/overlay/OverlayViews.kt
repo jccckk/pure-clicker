@@ -15,8 +15,8 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
-import android.view.animation.AccelerateDecelerateInterpolator
 import com.pure.clicker.model.Point2D
+import com.pure.clicker.ui.AppleMotion
 import com.pure.clicker.ui.UiKit
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -609,14 +609,19 @@ class SidebarIconButton(
             if (nextMorph != targetMorph) {
                 targetMorph = nextMorph
                 morphAnimator?.cancel()
-                morphAnimator = ValueAnimator.ofFloat(morphProgress, nextMorph).apply {
-                    duration = 240L
-                    interpolator = AccelerateDecelerateInterpolator()
-                    addUpdateListener {
-                        morphProgress = it.animatedValue as Float
-                        invalidate()
+                val dur = AppleMotion.effectiveDuration(context, AppleMotion.DURATION_MICRO_MS)
+                if (dur <= 0L) {
+                    morphProgress = nextMorph
+                } else {
+                    morphAnimator = ValueAnimator.ofFloat(morphProgress, nextMorph).apply {
+                        duration = dur
+                        interpolator = AppleMotion.appleCurve()
+                        addUpdateListener {
+                            morphProgress = it.animatedValue as Float
+                            invalidate()
+                        }
+                        start()
                     }
-                    start()
                 }
             }
         }
@@ -624,10 +629,12 @@ class SidebarIconButton(
         if (bgColor != targetBgColor) {
             targetBgColor = bgColor
             val fromColor = tileBgColor
-            if (fromColor != Color.TRANSPARENT && bgColor != Color.TRANSPARENT) {
+            val dur = AppleMotion.effectiveDuration(context, AppleMotion.DURATION_MICRO_MS)
+            if (dur > 0L && fromColor != Color.TRANSPARENT && bgColor != Color.TRANSPARENT) {
                 colorAnimator?.cancel()
                 colorAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 240L
+                    duration = dur
+                    interpolator = AppleMotion.appleCurve()
                     addUpdateListener {
                         tileBgColor = UiKit.blendColor(fromColor, bgColor, it.animatedValue as Float)
                         invalidate()

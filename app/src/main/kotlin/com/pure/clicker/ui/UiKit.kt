@@ -18,8 +18,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
@@ -355,39 +353,16 @@ object UiKit {
     }
 
     /**
-     * Tactile press-down + spring overshoot bounce-back micro-interaction for any clickable view.
+     * Interruptible Apple tactile press micro-interaction (subtle scale 0.96-0.985 + opacity dip,
+     * critically-damped spring return in 185ms, respects system reduced-motion setting).
      */
     @SuppressLint("ClickableViewAccessibility")
     fun attachPressBounce(
         view: View,
-        pressedScale: Float = 0.93f,
-        overshootTension: Float = 2.4f
+        pressedScale: Float = AppleMotion.DEFAULT_PRESSED_SCALE,
+        @Suppress("UNUSED_PARAMETER") overshootTension: Float = 0f
     ) {
-        view.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.animate().cancel()
-                    v.animate()
-                        .scaleX(pressedScale)
-                        .scaleY(pressedScale)
-                        .alpha(0.90f)
-                        .setDuration(85L)
-                        .setInterpolator(DecelerateInterpolator())
-                        .start()
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.animate().cancel()
-                    v.animate()
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .alpha(1f)
-                        .setDuration(260L)
-                        .setInterpolator(OvershootInterpolator(overshootTension))
-                        .start()
-                }
-            }
-            false
-        }
+        AppleMotion.attachTactilePress(view, pressedScale = pressedScale)
     }
 
     /**

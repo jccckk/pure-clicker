@@ -30,6 +30,7 @@ import com.pure.clicker.service.ClickerAccessibilityService
 import com.pure.clicker.shizuku.ShizukuManager
 import com.pure.clicker.shizuku.ShizukuState
 import com.pure.clicker.ui.AppleIconType
+import com.pure.clicker.ui.AppleMotion
 import com.pure.clicker.ui.MarkerSizeControlView
 import com.pure.clicker.ui.UiKit
 import com.pure.clicker.util.BuildInfo
@@ -644,6 +645,11 @@ class SettingsActivity : Activity() {
         }
     }
 
+    override fun finish() {
+        super.finish()
+        AppleMotion.applyPopTransition(this)
+    }
+
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
@@ -677,13 +683,17 @@ class SettingsActivity : Activity() {
             return
         }
         activeDialog?.dismiss()
-        activeDialog = AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle("有未保存的设置")
             .setMessage("当前设置更改尚未保存，直接离开将放弃本次修改。")
             .setPositiveButton("保存并退出") { _, _ -> saveSettingsAndFinish() }
             .setNeutralButton("继续编辑", null)
             .setNegativeButton("放弃改动") { _, _ -> finish() }
-            .show()
+            .create()
+        activeDialog = dlg
+        AppleMotion.showDepthDialog(this, dlg) {
+            if (activeDialog === dlg) activeDialog = null
+        }
     }
 
     private fun showUserGuideDialog() {
@@ -776,15 +786,14 @@ class SettingsActivity : Activity() {
             .setView(scroll)
             .setPositiveButton("我知道了", null)
             .create()
-        dlg.setOnDismissListener {
+        activeDialog = dlg
+        AppleMotion.showDepthDialog(this, dlg) {
             if (activeDialog === dlg) activeDialog = null
             if (overlayHiddenByDialog) {
                 overlayHiddenByDialog = false
                 ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
             }
         }
-        activeDialog = dlg
-        dlg.show()
     }
 
     private fun updatePresetHighlights() {
@@ -801,8 +810,18 @@ class SettingsActivity : Activity() {
 
     private fun updateRandomDelayRowState() {
         if (!::randDelayRow.isInitialized || !::swRandDelay.isInitialized) return
-        val enabled = swRandDelay.isChecked
-        randDelayRow.alpha = if (enabled) 1f else 0.42f
+        val targetAlpha = if (swRandDelay.isChecked) 1f else 0.42f
+        randDelayRow.animate().cancel()
+        val dur = AppleMotion.effectiveDuration(this, AppleMotion.DURATION_MICRO_MS)
+        if (dur <= 0L || !randDelayRow.isAttachedToWindow) {
+            randDelayRow.alpha = targetAlpha
+        } else {
+            randDelayRow.animate()
+                .alpha(targetAlpha)
+                .setDuration(dur)
+                .setInterpolator(AppleMotion.appleCurve())
+                .start()
+        }
     }
 
     private fun buildValidatedSettings(): GlobalSettings? {
@@ -923,6 +942,7 @@ class SettingsActivity : Activity() {
     override fun onDestroy() {
         runCatching { activeDialog?.dismiss() }
         activeDialog = null
+        AppleMotion.resetDepthBackdropImmediately(this)
         if (overlayHiddenByDialog) {
             overlayHiddenByDialog = false
             ClickerAccessibilityService.instance?.setOverlayTemporarilyHidden(false)
