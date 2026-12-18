@@ -47,8 +47,8 @@ android {
     applicationId = "com.pure.clicker"
     minSdk = 24
     targetSdk = 35
-    versionCode = 30
-    versionName = "1.0.29"
+    versionCode = 31
+    versionName = "1.0.30"
     buildConfigField("String", "BUILD_GIT_SHA", "\"$buildGitSha\"")
     buildConfigField("String", "BUILD_TIME", "\"$buildTimestamp\"")
   }

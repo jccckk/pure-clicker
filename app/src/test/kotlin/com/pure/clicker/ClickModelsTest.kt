@@ -456,4 +456,23 @@ class ClickModelsTest {
         )
         assertEquals(SettingsActivity.SettingsField.RANDOM_DELAY, badRandDelay.error?.field)
     }
+
+    @Test
+    fun overlayCounterLabelAndMarkerClampStayWithinBounds() {
+        assertEquals("0次", OverlayController.formatRunCounterLabel(0))
+        assertEquals("999次", OverlayController.formatRunCounterLabel(999))
+        assertEquals("1234", OverlayController.formatRunCounterLabel(1234))
+        assertEquals("1.2万", OverlayController.formatRunCounterLabel(12_345))
+        assertEquals("15万", OverlayController.formatRunCounterLabel(150_000))
+
+        val clampedLow = OverlayController.clampMarkerCenter(-40f, -15f, 1600, 900)
+        assertEquals(8f, clampedLow.x, 0.01f)
+        assertEquals(8f, clampedLow.y, 0.01f)
+        val clampedHigh = OverlayController.clampMarkerCenter(1700f, 960f, 1600, 900)
+        assertEquals(1592f, clampedHigh.x, 0.01f)
+        assertEquals(892f, clampedHigh.y, 0.01f)
+        val inBounds = OverlayController.clampMarkerCenter(800f, 450f, 1600, 900)
+        assertEquals(800f, inBounds.x, 0.01f)
+        assertEquals(450f, inBounds.y, 0.01f)
+    }
 }

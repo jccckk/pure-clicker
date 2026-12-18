@@ -434,9 +434,17 @@ class SidebarIconButton(
     private val clipPath = Path()
 
     private var morphProgress = if (iconType == SidebarIconType.STOP) 1f else 0f
+    private var targetMorph = morphProgress
+    private var targetBgColor = tileBgColor
     private var morphAnimator: ValueAnimator? = null
     private var colorAnimator: ValueAnimator? = null
     private var pressedVisual = false
+
+    override fun onDetachedFromWindow() {
+        morphAnimator?.cancel()
+        colorAnimator?.cancel()
+        super.onDetachedFromWindow()
+    }
 
     fun setPressedVisual(pressed: Boolean) {
         if (pressedVisual != pressed) {
@@ -448,7 +456,7 @@ class SidebarIconButton(
     fun updateVisual(
         icon: SidebarIconType = this.iconType,
         text: String = this.label,
-        bgColor: Int = this.tileBgColor,
+        bgColor: Int = this.targetBgColor,
         iColor: Int = this.iconColor,
         tColor: Int = this.labelColor
     ) {
@@ -461,10 +469,11 @@ class SidebarIconButton(
         labelColor = tColor
 
         if (isPlayPauseTransition) {
-            val targetMorph = if (icon == SidebarIconType.STOP) 1f else 0f
-            if (morphProgress != targetMorph) {
+            val nextMorph = if (icon == SidebarIconType.STOP) 1f else 0f
+            if (nextMorph != targetMorph) {
+                targetMorph = nextMorph
                 morphAnimator?.cancel()
-                morphAnimator = ValueAnimator.ofFloat(morphProgress, targetMorph).apply {
+                morphAnimator = ValueAnimator.ofFloat(morphProgress, nextMorph).apply {
                     duration = 240L
                     interpolator = AccelerateDecelerateInterpolator()
                     addUpdateListener {
@@ -476,7 +485,8 @@ class SidebarIconButton(
             }
         }
 
-        if (tileBgColor != bgColor) {
+        if (bgColor != targetBgColor) {
+            targetBgColor = bgColor
             val fromColor = tileBgColor
             if (fromColor != Color.TRANSPARENT && bgColor != Color.TRANSPARENT) {
                 colorAnimator?.cancel()
@@ -489,6 +499,7 @@ class SidebarIconButton(
                     start()
                 }
             } else {
+                colorAnimator?.cancel()
                 tileBgColor = bgColor
             }
         }
@@ -580,6 +591,13 @@ class SidebarIconButton(
             label.length >= 4 -> (9.2f * s).coerceAtLeast(7.8f) * u
             isFoldToggle -> (9.4f * s).coerceAtLeast(8.0f) * u
             else -> (9.8f * s).coerceAtLeast(8.3f) * u
+        }
+        if (label.isNotEmpty()) {
+            val maxTextW = (w - 6f * u).coerceAtLeast(16f * u)
+            val measured = textPaint.measureText(label)
+            if (measured > maxTextW) {
+                textPaint.textSize = (textPaint.textSize * (maxTextW / measured)).coerceAtLeast(7.2f * u)
+            }
         }
 
         val su = u * s
