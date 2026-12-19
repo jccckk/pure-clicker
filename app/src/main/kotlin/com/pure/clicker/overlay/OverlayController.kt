@@ -944,7 +944,6 @@ class OverlayController(
             topMarginDp = spec.stopResetMarginDp
         ) {
             onStopRequest()
-            Toast.makeText(service, "已停止并重置任务进度", Toast.LENGTH_SHORT).show()
         }.apply {
             visibility = View.GONE
         }
@@ -1013,7 +1012,6 @@ class OverlayController(
                 commitOverlayEdit(task)
                 rebuildMarkers()
                 updateControlBarUi()
-                Toast.makeText(service, "已删除最后一个动作（剩余 ${task.actions.size} 步，长按可清空）", Toast.LENGTH_SHORT).show()
             } else {
                 removeMarkers()
                 Toast.makeText(service, "当前没有可删除的动作", Toast.LENGTH_SHORT).show()
@@ -1065,8 +1063,6 @@ class OverlayController(
                     if (!isUnsavedDraft) TaskStore.deleteTask(service, cur.id)
                 }
                 Toast.makeText(service, "未添加键位，已退出且未保存空白方案", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(service, "已退出悬浮窗", Toast.LENGTH_SHORT).show()
             }
             dismissAll()
         }
@@ -1903,10 +1899,10 @@ class OverlayController(
             onOverlayStateChanged()
             bindActiveTaskToForm()
             setPlanPickerExpanded(false)
-            val orientNote = if (orientMismatch) {
-                if (selected.refWidth > selected.refHeight) "（注意：横屏键位）" else "（注意：竖屏键位）"
-            } else ""
-            Toast.makeText(service, "已切换方案「${prepared.name}」（${prepared.actions.size} 个键位）$orientNote", Toast.LENGTH_SHORT).show()
+            if (orientMismatch) {
+                val orientLabel = if (selected.refWidth > selected.refHeight) "横屏" else "竖屏"
+                Toast.makeText(service, "注意：该方案为${orientLabel}键位", Toast.LENGTH_SHORT).show()
+            }
         }
 
         fun rebuildInlinePlanList() {
@@ -2613,8 +2609,9 @@ class OverlayController(
             commitOverlayEdit(task)
             rebuildMarkers()
             updateControlBarUi()
-            val revealNote = if (wasHidden) "（已自动显示标点）" else ""
-            Toast.makeText(service, "已添加步骤 ${task.actions.size}：${type.label}$revealNote", Toast.LENGTH_SHORT).show()
+            if (wasHidden) {
+                Toast.makeText(service, "已自动显示标点", Toast.LENGTH_SHORT).show()
+            }
             pickerDialog?.dismiss()
         }
 

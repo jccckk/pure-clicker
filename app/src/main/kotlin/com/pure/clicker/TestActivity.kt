@@ -712,13 +712,6 @@ class TestActivity : Activity() {
             svc.startTask(task)
         } else {
             svc.showTaskOverlay(task)
-            val (curW, curH) = TaskStore.screenSize(this)
-            val orientNote = if (orientationAutoSwitched) {
-                "已自动切换${if (curW > curH) "横屏" else "竖屏"}并加载"
-            } else {
-                "已加载"
-            }
-            Toast.makeText(this, "${orientNote}「${task.name}」浮窗，点击 ▶ 开始试运行", Toast.LENGTH_SHORT).show()
         }
         refreshLiveStatus()
     }
@@ -844,8 +837,6 @@ class TestActivity : Activity() {
             }
             svc.setOverlayTemporarilyHidden(false)
             svc.expandOverlayIfCollapsed()
-            val curName = cur?.name ?: "当前方案"
-            Toast.makeText(this, "悬浮窗已开启（$curName）", Toast.LENGTH_SHORT).show()
             refreshLiveStatus()
             return
         }
@@ -856,11 +847,8 @@ class TestActivity : Activity() {
                 requestOrientationForTask(active, desired, autoStart = false)
                 return
             }
-            if (svc.isTaskPaused && svc.currentOverlayTask?.id == active.id) {
-                Toast.makeText(this, "「${active.name}」已暂停，可点击浮窗或下方 ▶ 继续", Toast.LENGTH_SHORT).show()
-            } else {
+            if (!(svc.isTaskPaused && svc.currentOverlayTask?.id == active.id)) {
                 svc.showTaskOverlay(active)
-                Toast.makeText(this, "已加载当前方案「${active.name}」，点击悬浮窗或下方 ▶ 开始测试", Toast.LENGTH_SHORT).show()
             }
         } else {
             Toast.makeText(this, "暂无方案，请先返回首页创建方案", Toast.LENGTH_SHORT).show()
@@ -899,10 +887,8 @@ class TestActivity : Activity() {
         val svc = ClickerAccessibilityService.instance
         if (svc != null && (svc.isTaskRunning || svc.isTaskPaused)) {
             svc.stopTask()
-            Toast.makeText(this, "已停止任务", Toast.LENGTH_SHORT).show()
         } else {
             canvasView.resetStats()
-            Toast.makeText(this, "已清空测试统计", Toast.LENGTH_SHORT).show()
         }
         refreshLiveStatus()
     }

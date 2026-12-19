@@ -923,11 +923,13 @@ class MainActivity : Activity() {
                     mainHandler.post {
                         if (isFinishing || isDestroyed) return@post
                         val ok = s.showTaskOverlay(targetTask)
-                        Toast.makeText(
-                            this,
-                            if (ok) "已启用「${targetTask.name}」并启动悬浮窗" else "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        if (!ok) {
+                            Toast.makeText(
+                                this,
+                                "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 }
             }
@@ -1102,15 +1104,12 @@ class MainActivity : Activity() {
                     mainHandler.post {
                         if (isFinishing || isDestroyed) return@post
                         val ok = svc.showTaskOverlay(task)
-                        val msg = when {
-                            !ok -> "已切换当前方案「${task.name}」，但浮窗键位刷新失败"
-                            wasActive -> "已停止原任务并切换为「${task.name}」键位，再点一次进编辑"
-                            else -> "已切换为「${task.name}」键位，再点一次进编辑"
+                        if (!ok) {
+                            Toast.makeText(this, "已切换当前方案「${task.name}」，但浮窗键位刷新失败", Toast.LENGTH_SHORT).show()
+                        } else if (wasActive) {
+                            Toast.makeText(this, "已停止原任务并切换为「${task.name}」", Toast.LENGTH_SHORT).show()
                         }
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                } else {
-                    Toast.makeText(this, "已切换当前方案「${task.name}」，再点一次进编辑", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -1564,7 +1563,6 @@ class MainActivity : Activity() {
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
                 svc.hideOverlay()
-                Toast.makeText(this, "已取消并关闭手势录制", Toast.LENGTH_SHORT).show()
             }
             return
         }
@@ -1574,7 +1572,6 @@ class MainActivity : Activity() {
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
                 svc.hideOverlay()
-                Toast.makeText(this, "已停止并关闭悬浮窗", Toast.LENGTH_SHORT).show()
             }
             return
         }
@@ -1605,8 +1602,6 @@ class MainActivity : Activity() {
                 heroOrb.setActiveState(active = false, running = false, animate = true)
                 heroLabelTv.text = "启动浮窗"
                 Toast.makeText(this, "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」", Toast.LENGTH_LONG).show()
-            } else {
-                Toast.makeText(this, "已启动悬浮控制条（${targetTask.name}）", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1625,8 +1620,6 @@ class MainActivity : Activity() {
                     heroOrb.setActiveState(active = false, running = false, animate = true)
                     heroLabelTv.text = "启动浮窗"
                     Toast.makeText(this, "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」", Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(this, "已新建空白方案，添加键位后将自动保存", Toast.LENGTH_SHORT).show()
                 }
             }
         }

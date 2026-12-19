@@ -377,7 +377,6 @@ class SettingsActivity : Activity() {
                     etInterval.setText(ms.toString())
                     etInterval.error = null
                     updatePresetHighlights()
-                    Toast.makeText(this@SettingsActivity, "默认间隔已设为 ${ms}ms（仅作用于新步骤）", Toast.LENGTH_SHORT).show()
                 }
             }
             presetChips.add(chip to ms)
@@ -994,7 +993,6 @@ class SettingsActivity : Activity() {
     private fun onEnableA11yRequested() {
         if (ClickerAccessibilityService.instance != null) {
             setA11ySwitchQuietly(true)
-            Toast.makeText(this, "无障碍服务已开启", Toast.LENGTH_SHORT).show()
             return
         }
         if (ShizukuManager.canAutoEnableAccessibility(this)) {
@@ -1029,7 +1027,6 @@ class SettingsActivity : Activity() {
             svc.hideOverlay()
             svc.disableSelf()
             setA11ySwitchQuietly(false)
-            Toast.makeText(this, "已关闭无障碍服务", Toast.LENGTH_SHORT).show()
             return
         }
         if (ClickerAccessibilityService.isEnabledInSystemSettings(this)) {
