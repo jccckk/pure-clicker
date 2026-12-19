@@ -53,7 +53,7 @@ class SettingsActivity : Activity() {
     private lateinit var swIndicator: Switch
     private lateinit var swAutoCollapse: Switch
     private lateinit var swAutoCollapseLandscape: Switch
-    private lateinit var swVolDownStop: Switch
+    private lateinit var swPauseOnScreenOff: Switch
     private lateinit var swCountdown: Switch
 
     private lateinit var swShizuku: Switch
@@ -81,7 +81,7 @@ class SettingsActivity : Activity() {
         val indicator: Boolean = true,
         val autoCollapse: Boolean = true,
         val autoCollapseLandscape: Boolean = true,
-        val volDownStop: Boolean = true,
+        val pauseOnScreenOff: Boolean = true,
         val countdown: Boolean = false
     ) {
         fun toJson(): String = JSONObject().apply {
@@ -98,7 +98,7 @@ class SettingsActivity : Activity() {
             put("indicator", indicator)
             put("autoCollapse", autoCollapse)
             put("autoCollapseLandscape", autoCollapseLandscape)
-            put("volDownStop", volDownStop)
+            put("pauseOnScreenOff", pauseOnScreenOff)
             put("countdown", countdown)
         }.toString()
 
@@ -119,7 +119,7 @@ class SettingsActivity : Activity() {
                     indicator = o.optBoolean("indicator", true),
                     autoCollapse = o.optBoolean("autoCollapse", true),
                     autoCollapseLandscape = o.optBoolean("autoCollapseLandscape", true),
-                    volDownStop = o.optBoolean("volDownStop", true),
+                    pauseOnScreenOff = o.optBoolean("pauseOnScreenOff", true),
                     countdown = o.optBoolean("countdown", false)
                 )
             }.getOrNull()
@@ -349,14 +349,14 @@ class SettingsActivity : Activity() {
         content.addView(shizukuCard)
 
         // Section 2: Speed Presets Card
-        content.addView(sectionHeader("快捷点击频率预设"))
+        content.addView(sectionHeader("快捷点击间隔预设"))
         val presetCard = UiKit.makeIosCard(this, radiusDp = 18f, padH = 10, padV = 10, elevationDp = 3f)
         val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val presets = listOf(
-            "1次/秒" to 1000L,
-            "5次/秒" to 200L,
-            "10次/秒" to 100L,
-            "20次/秒" to 50L,
+            "1000ms" to 1000L,
+            "200ms" to 200L,
+            "100ms" to 100L,
+            "50ms" to 50L,
             "极速20ms" to 20L
         )
         presetChips.clear()
@@ -383,6 +383,12 @@ class SettingsActivity : Activity() {
             presetRow.addView(chip)
         }
         presetCard.addView(presetRow)
+        presetCard.addView(TextView(this).apply {
+            text = "单次周期 = 按下时长 + 点击间隔（含随机延迟），仅作用于新步骤"
+            textSize = 12f
+            setTextColor(UiKit.IOS_TEXT_SECONDARY)
+            setPadding(0, UiKit.dp(context, 8), 0, 0)
+        })
         content.addView(presetCard)
 
         // Section 3: Timing & Anti-detection Bento Micro-Cards (Option A)
@@ -459,7 +465,7 @@ class SettingsActivity : Activity() {
         makeSwitchRow(if (isLandscape) "显示黄点/滑动轨迹" else "执行时显示点击与滑动轨迹提示").let { toggleRows.add(it.first); swIndicator = it.second }
         makeSwitchRow(if (isLandscape) "运行自动贴边收起" else "运行时悬浮控制条自动折叠").let { toggleRows.add(it.first); swAutoCollapse = it.second }
         makeSwitchRow(if (isLandscape) "横屏自动折叠悬浮窗" else "检测到横屏时自动折叠悬浮窗").let { toggleRows.add(it.first); swAutoCollapseLandscape = it.second }
-        makeSwitchRow(if (isLandscape) "长按音量减紧急停止" else "长按音量减键（0.5秒）紧急停止连点").let { toggleRows.add(it.first); swVolDownStop = it.second }
+        makeSwitchRow(if (isLandscape) "息屏自动暂停连点" else "息屏/黑屏时自动暂停连点").let { toggleRows.add(it.first); swPauseOnScreenOff = it.second }
         makeSwitchRow(if (isLandscape) "启动前倒计时 3 秒" else "启动任务前倒计时 3 秒").let { toggleRows.add(it.first); swCountdown = it.second }
 
         if (isLandscape) {
@@ -620,7 +626,7 @@ class SettingsActivity : Activity() {
             if (savedInstanceState.containsKey("swIndicator")) swIndicator.isChecked = savedInstanceState.getBoolean("swIndicator", settings.showTouchIndicator)
             if (savedInstanceState.containsKey("swAutoCollapse")) swAutoCollapse.isChecked = savedInstanceState.getBoolean("swAutoCollapse", settings.autoCollapseOnRun)
             if (savedInstanceState.containsKey("swAutoCollapseLandscape")) swAutoCollapseLandscape.isChecked = savedInstanceState.getBoolean("swAutoCollapseLandscape", settings.autoCollapseOnLandscape)
-            if (savedInstanceState.containsKey("swVolDownStop")) swVolDownStop.isChecked = savedInstanceState.getBoolean("swVolDownStop", settings.volumeDownLongPressStop)
+            if (savedInstanceState.containsKey("swPauseOnScreenOff")) swPauseOnScreenOff.isChecked = savedInstanceState.getBoolean("swPauseOnScreenOff", settings.pauseOnScreenOff)
             if (savedInstanceState.containsKey("swCountdown")) swCountdown.isChecked = savedInstanceState.getBoolean("swCountdown", settings.countdownBeforeRun)
             markerSizeDirty = savedInstanceState.getBoolean("markerSizeDirty", false)
             if (savedInstanceState.containsKey("markerSizeDp")) {
@@ -669,7 +675,7 @@ class SettingsActivity : Activity() {
         indicator = swIndicator.isChecked,
         autoCollapse = swAutoCollapse.isChecked,
         autoCollapseLandscape = swAutoCollapseLandscape.isChecked,
-        volDownStop = swVolDownStop.isChecked,
+        pauseOnScreenOff = swPauseOnScreenOff.isChecked,
         countdown = swCountdown.isChecked
     )
 
@@ -717,9 +723,9 @@ class SettingsActivity : Activity() {
                 "• 主设置（本页面）：配置新建方案与新增步骤的默认参数（默认间隔、按下/长按/滑动时长、随机偏移与随机延迟等），不会覆盖已有方案。",
                 "• 快捷设置（悬浮窗内）：与当前方案的「编辑方案」实时互通，只调整当前方案的循环轮数与各步间隔，不影响其他方案和主设置；坐标点大小滑块全局生效。"
             ),
-            "五、防检测与紧急停止" to listOf(
+            "五、防检测与息屏暂停" to listOf(
                 "• 防检测：开启「随机延迟」并设置「随机坐标偏移（±px）」，每次点击都会在范围内微调时间与落点。",
-                "• 紧急停止：高速连点不方便点暂停时，默认支持长按音量减键（0.5 秒）立即紧急停止，可在设置中开关。"
+                "• 息屏自动暂停连点默认开启，可在设置中关闭。亮屏后任务保持暂停，点继续即可恢复。"
             ),
             "六、隐私与常见问题" to listOf(
                 "• 纯净无广告：零联网权限、零 .so 动态库，仅申请手势派发能力，不读取任何屏幕隐私内容。",
@@ -870,7 +876,7 @@ class SettingsActivity : Activity() {
             showTouchIndicator = swIndicator.isChecked,
             autoCollapseOnRun = swAutoCollapse.isChecked,
             autoCollapseOnLandscape = swAutoCollapseLandscape.isChecked,
-            volumeDownLongPressStop = swVolDownStop.isChecked,
+            pauseOnScreenOff = swPauseOnScreenOff.isChecked,
             markerSizeDp = markerSizeControl.currentSizeDp.coerceIn(MarkerSizeControlView.MIN_SIZE_DP, MarkerSizeControlView.MAX_SIZE_DP),
             countdownBeforeRun = swCountdown.isChecked,
             useShizukuElevation = shizukuOn,
@@ -912,7 +918,7 @@ class SettingsActivity : Activity() {
         if (::swIndicator.isInitialized) outState.putBoolean("swIndicator", swIndicator.isChecked)
         if (::swAutoCollapse.isInitialized) outState.putBoolean("swAutoCollapse", swAutoCollapse.isChecked)
         if (::swAutoCollapseLandscape.isInitialized) outState.putBoolean("swAutoCollapseLandscape", swAutoCollapseLandscape.isChecked)
-        if (::swVolDownStop.isInitialized) outState.putBoolean("swVolDownStop", swVolDownStop.isChecked)
+        if (::swPauseOnScreenOff.isInitialized) outState.putBoolean("swPauseOnScreenOff", swPauseOnScreenOff.isChecked)
         if (::swCountdown.isInitialized) outState.putBoolean("swCountdown", swCountdown.isChecked)
         if (::markerSizeControl.isInitialized) outState.putInt("markerSizeDp", markerSizeControl.currentSizeDp)
         outState.putBoolean("markerSizeDirty", markerSizeDirty)
@@ -1129,7 +1135,7 @@ class SettingsActivity : Activity() {
         swIndicator.isChecked = s.showTouchIndicator
         swAutoCollapse.isChecked = s.autoCollapseOnRun
         swAutoCollapseLandscape.isChecked = s.autoCollapseOnLandscape
-        swVolDownStop.isChecked = s.volumeDownLongPressStop
+        swPauseOnScreenOff.isChecked = s.pauseOnScreenOff
         swCountdown.isChecked = s.countdownBeforeRun
         val canBeOn = s.useShizukuElevation && ShizukuManager.isAvailable(this) && ShizukuManager.hasPermission()
         setShizukuSwitchQuietly(canBeOn)

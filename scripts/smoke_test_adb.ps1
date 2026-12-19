@@ -15,6 +15,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 if (-not (Test-Path $AdbPath)) {
   throw "adb not found at: $AdbPath"
@@ -27,7 +28,12 @@ function Invoke-Adb {
 
 function Dump-UiXml {
   param([string]$LocalPath)
-  Invoke-Adb @("shell", "uiautomator", "dump", "/sdcard/pc_smoke_ui.xml") | Out-Null
+  try {
+    Invoke-Adb @("shell", "uiautomator", "dump", "/sdcard/pc_smoke_ui.xml") | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "UI dump failed" }
+  } finally {
+    Ensure-A11yBound
+  }
   Invoke-Adb @("pull", "/sdcard/pc_smoke_ui.xml", $LocalPath) | Out-Null
   return [xml](Get-Content $LocalPath -Encoding UTF8)
 }
@@ -211,6 +217,4 @@ if ($crashes -and $crashes.Count -gt 0) {
   throw "FAIL: AndroidRuntime crash detected:`n$($crashes -join "`n")"
 }
 
-# Leave accessibility cleanly bound after final uiautomator dump
-Ensure-A11yBound
 Write-Host "PASS: All smoke checks passed (markers NOT_TOUCHABLE=$markerWinCount, canvas count=$receivedCount, WM stop verified, 0 crashes)."

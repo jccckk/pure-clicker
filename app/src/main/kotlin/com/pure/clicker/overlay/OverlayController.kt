@@ -1681,9 +1681,7 @@ class OverlayController(
         }
 
         val initialSettings = TaskStore.loadSettings(service)
-        var initialIntervalMs = initialSettings.defaultClickIntervalMs
-        var initialIntervalText = initialIntervalMs.toString()
-        var intervalTouched = false
+        lateinit var interval: QuickInterval
         var suppressingFormWatchers = false
 
         // 1. 循环轮数 (0=无限) — exclusively modifies current scheme's loopCount
@@ -1697,9 +1695,39 @@ class OverlayController(
         val (rInt, etInt) = UiKit.makeNumberInputRow(
             ctx,
             "点击间隔 (ms)",
-            initialIntervalText,
+            "",
             compact = isLandscape
         )
+
+        // Allow enough room for the range instead of truncating the mixed hint.
+        (etInt.layoutParams as LinearLayout.LayoutParams).weight = 2f
+        val overrideAll = Switch(ctx).apply {
+            textSize = 13f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            minimumHeight = UiKit.dp(ctx, 36)
+        }
+        val warning = TextView(ctx).apply {
+            textSize = 12f
+            setTextColor(0xFFFBBF24.toInt())
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        fun refreshWarning() {
+            val show = interval.mixed && overrideAll.isChecked
+            warning.visibility = if (show) View.VISIBLE else View.GONE
+            if (!show) return
+            val value = etInt.text.toString().trim().toLongOrNull()
+            warning.text = if (value != null && value in InputBounds.MIN_INTERVAL_MS..InputBounds.MAX_INTERVAL_MS) {
+                "保存后将把全部 ${activeTask.actions.size} 步（原 ${interval.range} ms）统一为 $value ms"
+            } else {
+                "请输入 ${InputBounds.MIN_INTERVAL_MS}–${InputBounds.MAX_INTERVAL_MS} ms 的统一间隔"
+            }
+        }
+        overrideAll.setOnCheckedChangeListener { _, checked ->
+            if (!suppressingFormWatchers) {
+                if (!checked) etInt.text.clear()
+                refreshWarning()
+            }
+        }
 
         val quickSpeedRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1718,9 +1746,7 @@ class OverlayController(
         listOf("20ms" to 20L, "50ms" to 50L, "100ms" to 100L, "200ms" to 200L, "500ms" to 500L)
             .forEachIndexed { idx, (label, ms) ->
                 val chip = UiKit.makePillButton(ctx, label, UiKit.BG_SURFACE, 0xFFCBD5E1.toInt(), 11f, 4, 4) {
-                    intervalTouched = true
                     etInt.setText(ms.toString())
-                    updateSpeedChipHighlights()
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                         if (idx > 0) marginStart = UiKit.dp(ctx, 4)
@@ -1733,9 +1759,9 @@ class OverlayController(
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                if (!suppressingFormWatchers && s?.toString()?.trim() != initialIntervalText) {
-                    intervalTouched = true
-                }
+                if (suppressingFormWatchers) return
+                if (interval.mixed && !s.isNullOrBlank()) overrideAll.isChecked = true
+                refreshWarning()
                 updateSpeedChipHighlights()
             }
         })
@@ -1760,6 +1786,8 @@ class OverlayController(
         settingsFormGroup.addView(rLoop)
         settingsFormGroup.addView(rInt)
         settingsFormGroup.addView(quickSpeedRow)
+        settingsFormGroup.addView(overrideAll)
+        settingsFormGroup.addView(warning)
         settingsFormGroup.addView(markerSizeSlider)
         settingsFormGroup.addView(TextView(ctx).apply {
             text = "仅作用于当前方案（与「编辑方案」同步），不影响其他方案与主设置"
@@ -1784,11 +1812,8 @@ class OverlayController(
 
         fun bindActiveTaskToForm() {
             val latestSettings = TaskStore.loadSettings(service)
-            val currentIntervals = activeTask.actions.map { it.intervalMs }.distinct()
-            initialIntervalMs = sessionQuickIntervalMs
-                ?: if (currentIntervals.size == 1) currentIntervals.first() else latestSettings.defaultClickIntervalMs
-            initialIntervalText = initialIntervalMs.toString()
-            intervalTouched = false
+            val distinctIntervals = activeTask.actions.map { it.intervalMs }.distinct()
+            interval = QuickInterval(distinctIntervals, sessionQuickIntervalMs ?: latestSettings.defaultClickIntervalMs)
 
             schemeNameTv.text = activeTask.name
             schemeSubTv.text = if (isUnsavedDraft && activeTask.actions.isEmpty()) {
@@ -1799,7 +1824,12 @@ class OverlayController(
 
             suppressingFormWatchers = true
             etLoop.setText(activeTask.loopCount.toString())
-            etInt.setText(initialIntervalText)
+            overrideAll.visibility = if (interval.mixed) View.VISIBLE else View.GONE
+            overrideAll.text = "统一覆盖全部 ${activeTask.actions.size} 步间隔"
+            overrideAll.isChecked = false
+            etInt.hint = if (interval.mixed) "各步不同（${interval.range}ms）" else ""
+            etInt.setText(interval.initialMs?.toString().orEmpty())
+            refreshWarning()
             suppressingFormWatchers = false
             updateSpeedChipHighlights()
             updateSwitchPlanPillLabel()
@@ -1807,7 +1837,7 @@ class OverlayController(
 
         fun hasPendingFormChanges(): Boolean {
             val loopChanged = etLoop.text.toString().trim() != activeTask.loopCount.toString()
-            val intChanged = intervalTouched || etInt.text.toString().trim() != initialIntervalText
+            val intChanged = interval.shouldApply(etInt.text.toString(), overrideAll.isChecked)
             val sizeChanged = selectedMarkerSizeDp != TaskStore.loadSettings(service).markerSizeDp
             return loopChanged || intChanged || sizeChanged
         }
@@ -1823,30 +1853,22 @@ class OverlayController(
                 ).show()
                 return false
             }
-            val intParsed = InputBounds.parseClampedLong(
-                etInt.text.toString(),
-                InputBounds.MIN_INTERVAL_MS,
-                InputBounds.MAX_INTERVAL_MS,
-                initialIntervalMs
-            )
-            if (intParsed.invalid || intParsed.overflowed) {
-                Toast.makeText(service, "点击间隔超出范围（支持 ${InputBounds.MIN_INTERVAL_MS}~${InputBounds.MAX_INTERVAL_MS} ms）", Toast.LENGTH_SHORT).show()
-                return false
-            }
-
-            // Loop count & interval belong strictly to the current scheme (never overwrite GlobalSettings defaults)
-            activeTask.loopCount = loopParsed.value
-            val shouldApplyInterval = intervalTouched || etInt.text.toString().trim() != initialIntervalText
+            val rawInterval = etInt.text.toString()
+            val shouldApplyInterval = interval.shouldApply(rawInterval, overrideAll.isChecked)
             if (shouldApplyInterval) {
-                sessionQuickIntervalMs = intParsed.value
-                for (a in activeTask.actions) {
-                    a.intervalMs = intParsed.value
+                val value = rawInterval.trim().toLongOrNull()
+                if (value == null || value !in InputBounds.MIN_INTERVAL_MS..InputBounds.MAX_INTERVAL_MS) {
+                    Toast.makeText(service, "点击间隔超出范围（支持 ${InputBounds.MIN_INTERVAL_MS}~${InputBounds.MAX_INTERVAL_MS} ms）", Toast.LENGTH_SHORT).show()
+                    return false
                 }
+                sessionQuickIntervalMs = value
+                activeTask.actions.forEach { it.intervalMs = value }
             }
-            commitOverlayEdit(activeTask)
-            initialIntervalMs = intParsed.value
-            initialIntervalText = intParsed.value.toString()
-            intervalTouched = false
+            if (shouldApplyInterval || loopParsed.value != activeTask.loopCount) {
+                activeTask.loopCount = loopParsed.value
+                commitOverlayEdit(activeTask)
+                bindActiveTaskToForm()
+            }
 
             // Only persist global visual markerSizeDp when the slider actually changed
             val latestSettings = TaskStore.loadSettings(service)
@@ -1859,7 +1881,7 @@ class OverlayController(
 
             if (showSuccessToast) {
                 val syncNote = if (shouldApplyInterval && activeTask.actions.isNotEmpty()) {
-                    "（${activeTask.actions.size} 步间隔已更新为 ${intParsed.value}ms）"
+                    "（${activeTask.actions.size} 步间隔已更新为 ${interval.initialMs}ms）"
                 } else ""
                 Toast.makeText(service, "已更新当前方案$syncNote", Toast.LENGTH_SHORT).show()
             }

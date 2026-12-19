@@ -8,6 +8,7 @@ import com.pure.clicker.model.GlobalSettings
 import com.pure.clicker.model.Point2D
 import com.pure.clicker.overlay.OverlayController
 import com.pure.clicker.util.InputBounds
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -52,13 +53,26 @@ class ClickModelsTest {
         val defaults = GlobalSettings()
         assertFalse(defaults.useShizukuElevation)
         assertTrue(defaults.autoCollapseOnLandscape)
-        assertTrue(defaults.volumeDownLongPressStop)
+        assertTrue(defaults.pauseOnScreenOff)
         defaults.useShizukuElevation = true
         defaults.autoCollapseOnLandscape = false
-        defaults.volumeDownLongPressStop = false
+        defaults.pauseOnScreenOff = false
         assertTrue(defaults.useShizukuElevation)
         assertFalse(defaults.autoCollapseOnLandscape)
-        assertFalse(defaults.volumeDownLongPressStop)
+        assertFalse(defaults.pauseOnScreenOff)
+    }
+
+    @Test
+    fun oldSettingsDefaultToPauseAndNewSettingsRoundTrip() {
+        val legacy = JSONObject().put("volumeDownLongPressStop", false)
+        assertTrue(GlobalSettings.fromJson(legacy).pauseOnScreenOff)
+        for (enabled in listOf(false, true)) {
+            val settings = GlobalSettings(pauseOnScreenOff = enabled)
+            val json = settings.toJson()
+            assertFalse(json.has("volumeDownLongPressStop"))
+            assertEquals(enabled, json.optBoolean("pauseOnScreenOff", !enabled))
+            assertEquals(settings, GlobalSettings.fromJson(json))
+        }
     }
 
     @Test

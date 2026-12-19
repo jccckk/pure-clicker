@@ -1,15 +1,14 @@
 package com.pure.clicker.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
+import android.content.IntentFilter
+import android.os.Build
 import android.provider.Settings
 import android.util.Log
-import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import com.pure.clicker.data.TaskStore
@@ -29,22 +28,20 @@ class ClickerAccessibilityService : AccessibilityService() {
     private lateinit var overlayController: OverlayController
     private var tornDown = false
 
-    private val keyHandler = Handler(Looper.getMainLooper())
-    private var volDownDownAtMs = 0L
-    private var volDownStopTriggered = false
-    @Volatile
-    private var cachedVolDownStop = true
-    private val volDownStopRunnable = Runnable {
-        if (isTaskRunning || isTaskPaused) {
-            triggerVolumeDownEmergencyStop()
+    private var cachedPauseOnScreenOff = true
+    private var screenReceiverRegistered = false
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF && cachedPauseOnScreenOff && isTaskRunning) {
+                pauseTask()
+                Log.i(TAG, "Auto-paused task due to screen off")
+            }
         }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         // Prevent leaked orphan overlays if Android/OEM reconnects the service on an existing instance
-        keyHandler.removeCallbacksAndMessages(null)
-        volDownStopTriggered = false
         if (::engine.isInitialized) engine.shutdown()
         if (::overlayController.isInitialized) overlayController.shutdown()
         OverlayController.purgeAllTrackedWindows(this)
@@ -95,7 +92,16 @@ class ClickerAccessibilityService : AccessibilityService() {
         )
         ShizukuManager.ensureCallbacksRegistered(this)
         val initialSettings = TaskStore.loadSettings(this)
-        cachedVolDownStop = initialSettings.volumeDownLongPressStop
+        cachedPauseOnScreenOff = initialSettings.pauseOnScreenOff
+        if (!screenReceiverRegistered) {
+            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }
         if (initialSettings.useShizukuElevation && ShizukuManager.hasPermission()) {
             ShizukuManager.bindUserService(this)
         }
@@ -105,62 +111,6 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // Intentionally empty: minimal-privilege clicker does not inspect other apps' events or content.
-    }
-
-    override fun onKeyEvent(event: KeyEvent?): Boolean {
-        if (event == null || event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
-        if (!isTaskRunning && !isTaskPaused && !volDownStopTriggered) {
-            if (event.action == KeyEvent.ACTION_UP) {
-                keyHandler.removeCallbacks(volDownStopRunnable)
-                volDownDownAtMs = 0L
-            }
-            return false
-        }
-        if (!volDownStopTriggered && !cachedVolDownStop) return false
-
-        val eventDurationMs = (event.eventTime - event.downTime).coerceAtLeast(0L)
-        Log.d(TAG, "onKeyEvent VOL_DOWN action=${event.action} repeat=${event.repeatCount} dur=${eventDurationMs}ms isLong=${event.isLongPress}")
-
-        when (event.action) {
-            KeyEvent.ACTION_DOWN -> {
-                if (volDownStopTriggered) return true
-                if (event.repeatCount == 0) {
-                    volDownDownAtMs = SystemClock.uptimeMillis()
-                    keyHandler.removeCallbacks(volDownStopRunnable)
-                    keyHandler.postDelayed(volDownStopRunnable, VOLUME_LONG_PRESS_MS)
-                    // Do not consume initial DOWN so short tap still adjusts volume normally
-                    return false
-                }
-                val heldMs = SystemClock.uptimeMillis() - volDownDownAtMs
-                if (event.isLongPress || eventDurationMs >= VOLUME_EVENT_LONG_PRESS_MS || heldMs >= VOLUME_LONG_PRESS_MS) {
-                    triggerVolumeDownEmergencyStop()
-                    return true
-                }
-                return false
-            }
-            KeyEvent.ACTION_UP -> {
-                keyHandler.removeCallbacks(volDownStopRunnable)
-                val heldMs = if (volDownDownAtMs > 0L) SystemClock.uptimeMillis() - volDownDownAtMs else 0L
-                if (!volDownStopTriggered && (eventDurationMs >= VOLUME_LONG_PRESS_MS || heldMs >= VOLUME_LONG_PRESS_MS)) {
-                    triggerVolumeDownEmergencyStop()
-                }
-                if (volDownStopTriggered) {
-                    volDownStopTriggered = false
-                    return true
-                }
-                return false
-            }
-        }
-        return false
-    }
-
-    private fun triggerVolumeDownEmergencyStop() {
-        if (volDownStopTriggered) return
-        volDownStopTriggered = true
-        keyHandler.removeCallbacks(volDownStopRunnable)
-        Log.i(TAG, "Emergency stop triggered via long-press Volume Down")
-        stopTask()
-        Toast.makeText(this, "已长按音量减键紧急停止连点", Toast.LENGTH_SHORT).show()
     }
 
     override fun onInterrupt() {
@@ -175,7 +125,8 @@ class ClickerAccessibilityService : AccessibilityService() {
     }
 
     fun onSettingsUpdated(settings: GlobalSettings) {
-        cachedVolDownStop = settings.volumeDownLongPressStop
+        cachedPauseOnScreenOff = settings.pauseOnScreenOff
+        if (::engine.isInitialized) engine.updatePauseOnScreenOff(cachedPauseOnScreenOff)
         if (::overlayController.isInitialized) {
             overlayController.onSettingsUpdated(settings)
         }
@@ -200,8 +151,10 @@ class ClickerAccessibilityService : AccessibilityService() {
     private fun teardown() {
         if (tornDown) return
         tornDown = true
-        keyHandler.removeCallbacksAndMessages(null)
-        volDownStopTriggered = false
+        if (screenReceiverRegistered) {
+            unregisterReceiver(screenReceiver)
+            screenReceiverRegistered = false
+        }
         if (::engine.isInitialized) engine.shutdown()
         if (::overlayController.isInitialized) overlayController.shutdown()
         if (instance === this) instance = null
@@ -335,9 +288,6 @@ class ClickerAccessibilityService : AccessibilityService() {
             // Always restore visibility when starting (e.g. scheduled alarm firing while editor/dialog hid the overlay)
             overlayController.setTemporarilyHidden(false)
         }
-        keyHandler.removeCallbacks(volDownStopRunnable)
-        volDownStopTriggered = false
-        volDownDownAtMs = 0L
         overlayController.setMarkersRunningMode(true, settings.autoCollapseOnRun)
         if (!engine.start(effective, settings)) {
             overlayController.setMarkersRunningMode(false, false)
@@ -345,8 +295,6 @@ class ClickerAccessibilityService : AccessibilityService() {
     }
 
     fun pauseTask() {
-        keyHandler.removeCallbacks(volDownStopRunnable)
-        volDownDownAtMs = 0L
         if (::engine.isInitialized && engine.isRunning) {
             engine.pause()
         }
@@ -365,9 +313,6 @@ class ClickerAccessibilityService : AccessibilityService() {
                 (it.refWidth > it.refHeight) == (sw > sh)
             ) it.scaledTo(sw, sh) else it
         }
-        keyHandler.removeCallbacks(volDownStopRunnable)
-        volDownStopTriggered = false
-        volDownDownAtMs = 0L
         overlayController.setMarkersRunningMode(true, settings.autoCollapseOnRun)
         if (!engine.resume(effective, settings)) {
             overlayController.setMarkersRunningMode(false, false)
@@ -375,8 +320,6 @@ class ClickerAccessibilityService : AccessibilityService() {
     }
 
     fun stopTask() {
-        keyHandler.removeCallbacks(volDownStopRunnable)
-        volDownDownAtMs = 0L
         if (::engine.isInitialized) engine.stop()
         if (::overlayController.isInitialized) {
             overlayController.setMarkersRunningMode(false, false)
@@ -404,8 +347,6 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "PureClickerService"
-        private const val VOLUME_LONG_PRESS_MS = 450L
-        private const val VOLUME_EVENT_LONG_PRESS_MS = 380L
 
         @Volatile
         var instance: ClickerAccessibilityService? = null

@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
@@ -46,6 +47,14 @@ class GestureEngine(
     private var startScreenH = 0
     private var runStartElapsedMs = 0L
     private var accumulatedRunMs = 0L
+    private var activeWaitPhase = WaitPhase.NONE
+    private var activeWaitDeadlineMs = 0L
+    private var pausedWait = PausedWait()
+    private val powerManager = service.getSystemService(PowerManager::class.java)
+
+    fun updatePauseOnScreenOff(enabled: Boolean) {
+        settings.pauseOnScreenOff = enabled
+    }
 
     val isRunning: Boolean
         get() = state == EngineState.RUNNING
@@ -86,7 +95,6 @@ class GestureEngine(
         startScreenW = sw
         startScreenH = sh
         accumulatedRunMs = 0L
-        runStartElapsedMs = SystemClock.elapsedRealtime()
 
         val gen = generation
         if (settings.useShizukuElevation && ShizukuManager.hasPermission() && !ShizukuManager.isReady()) {
@@ -99,22 +107,24 @@ class GestureEngine(
         if (settings.countdownBeforeRun) {
             listener.onError("3 秒后开始运行连点...")
         }
-        scheduleMaxRunDeadline(gen, startDelay)
-        handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = true) }, startDelay)
+        scheduleWait(gen, WaitPhase.START_DELAY, startDelay)
         return true
     }
 
     fun pause() {
         if (state != EngineState.RUNNING) return
+        val now = SystemClock.elapsedRealtime()
+        pausedWait = snapshotWait(activeWaitPhase, activeWaitDeadlineMs, now)
+        clearActiveWait()
         state = EngineState.PAUSED
         generation++
         handler.removeCallbacksAndMessages(null)
         ShizukuManager.abortActiveGesture()
         if (runStartElapsedMs > 0L) {
-            accumulatedRunMs += (SystemClock.elapsedRealtime() - runStartElapsedMs).coerceAtLeast(0L)
+            accumulatedRunMs += (now - runStartElapsedMs).coerceAtLeast(0L)
             runStartElapsedMs = 0L
         }
-        Log.i(TAG, "Paused task at loop=$currentLoop step=$stepIndex repeat=$repeatIndex totalDispatched=$totalDispatched")
+        Log.i(TAG, "Paused task at loop=$currentLoop step=$stepIndex repeat=$repeatIndex totalDispatched=$totalDispatched wait=${pausedWait.phase} remainingMs=${pausedWait.remainingMs}")
         listener.onStateChanged(running = false, paused = true, currentLoop = currentLoop, currentStepIndex = stepIndex, totalDispatched = totalDispatched)
     }
 
@@ -160,12 +170,13 @@ class GestureEngine(
         startScreenH = sh
         state = EngineState.RUNNING
         generation++
-        runStartElapsedMs = SystemClock.elapsedRealtime()
+        val wait = pausedWait
+        pausedWait = PausedWait()
         val gen = generation
+        if (wait.phase != WaitPhase.START_DELAY) beginRunSegment(gen)
         listener.onStateChanged(running = true, paused = false, currentLoop = currentLoop, currentStepIndex = stepIndex, totalDispatched = totalDispatched)
-        Log.i(TAG, "Resumed task='${taskToRun.name}' at loop=$currentLoop step=$stepIndex repeat=$repeatIndex totalDispatched=$totalDispatched")
-        scheduleMaxRunDeadline(gen, 80L)
-        handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = resumeFirstRepeat) }, 80L)
+        Log.i(TAG, "Resumed task='${taskToRun.name}' at loop=$currentLoop step=$stepIndex repeat=$repeatIndex totalDispatched=$totalDispatched wait=${wait.phase} remainingMs=${wait.remainingMs}")
+        scheduleWait(gen, wait.phase, wait.resumeDelayMs)
         return true
     }
 
@@ -175,6 +186,8 @@ class GestureEngine(
         generation++
         handler.removeCallbacksAndMessages(null)
         ShizukuManager.abortActiveGesture()
+        clearActiveWait()
+        pausedWait = PausedWait()
         activeTask = null
         accumulatedRunMs = 0L
         runStartElapsedMs = 0L
@@ -198,10 +211,43 @@ class GestureEngine(
         }
     }
 
-    private fun scheduleMaxRunDeadline(gen: Long, extraStartupMs: Long) {
+    private fun clearActiveWait() {
+        activeWaitPhase = WaitPhase.NONE
+        activeWaitDeadlineMs = 0L
+    }
+
+    private fun scheduleWait(gen: Long, phase: WaitPhase, delayMs: Long) {
+        activeWaitPhase = phase
+        activeWaitDeadlineMs = SystemClock.elapsedRealtime() + delayMs
+        handler.postDelayed({
+            if (!isRunning || gen != generation) return@postDelayed
+            // Scheduled tasks may start after the screen-off broadcast.
+            if (settings.pauseOnScreenOff && powerManager?.isInteractive == false) {
+                pause()
+                Log.i(TAG, "Auto-paused task due to screen off (before dispatch)")
+                return@postDelayed
+            }
+            clearActiveWait()
+            if (phase == WaitPhase.START_DELAY) beginRunSegment(gen)
+            if (phase.dispatchDirectly) {
+                val action = activeTask?.actions?.getOrNull(stepIndex) ?: return@postDelayed
+                dispatchAction(gen, action)
+            } else {
+                executeCurrentStep(gen, isFirstRepeatOfStep = resumeFirstRepeat)
+            }
+        }, delayMs)
+    }
+
+    // The initial countdown consumes no run time, even if paused repeatedly.
+    private fun beginRunSegment(gen: Long) {
+        runStartElapsedMs = SystemClock.elapsedRealtime()
+        scheduleMaxRunDeadline(gen)
+    }
+
+    private fun scheduleMaxRunDeadline(gen: Long) {
         val maxSec = settings.maxRunSeconds
         if (maxSec <= 0) return
-        val remainingMs = (maxSec * 1000L - accumulatedRunMs).coerceAtLeast(50L) + extraStartupMs
+        val remainingMs = remainingRunMs(maxSec, accumulatedRunMs)
         handler.postDelayed({
             if (!isRunning || gen != generation) return@postDelayed
             Log.i(TAG, "Max run duration reached (${maxSec}s), stopping")
@@ -261,14 +307,14 @@ class GestureEngine(
             repeatIndex = normalized.repeatIndex
             resumeFirstRepeat = normalized.resumeFirstRepeat
             listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
-            handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = true) }, 20L)
+            scheduleWait(gen, WaitPhase.POST_GESTURE_INTERVAL, 20L)
             return
         }
 
         resumeFirstRepeat = isFirstRepeatOfStep
         val action = task.actions[stepIndex]
         if (isFirstRepeatOfStep && action.delayBeforeMs > 0L) {
-            handler.postDelayed({ dispatchAction(gen, action) }, action.delayBeforeMs)
+            scheduleWait(gen, WaitPhase.STEP_DELAY_BEFORE, action.delayBeforeMs)
         } else {
             dispatchAction(gen, action)
         }
@@ -511,7 +557,6 @@ class GestureEngine(
 
         if (repeatIndex < action.repeatCount.coerceAtLeast(1)) {
             resumeFirstRepeat = false
-            handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = false) }, nextWait)
         } else {
             val task = activeTask ?: return
             val nextCursor = normalizeCursorAtBoundary(
@@ -531,8 +576,8 @@ class GestureEngine(
             repeatIndex = nextCursor.repeatIndex
             resumeFirstRepeat = nextCursor.resumeFirstRepeat
             listener.onStateChanged(true, false, currentLoop, stepIndex, totalDispatched)
-            handler.postDelayed({ executeCurrentStep(gen, isFirstRepeatOfStep = true) }, nextWait)
         }
+        scheduleWait(gen, WaitPhase.POST_GESTURE_INTERVAL, nextWait)
     }
 
     private fun jitterPoint(x: Float, y: Float, offsetPx: Int, sw: Int, sh: Int): Point2D {

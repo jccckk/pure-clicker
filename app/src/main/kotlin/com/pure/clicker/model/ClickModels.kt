@@ -288,7 +288,7 @@ data class GlobalSettings(
     var showTouchIndicator: Boolean = true,
     var autoCollapseOnRun: Boolean = true,
     var autoCollapseOnLandscape: Boolean = true,
-    var volumeDownLongPressStop: Boolean = true,
+    var pauseOnScreenOff: Boolean = true,
     var markerSizeDp: Int = 44,
     var countdownBeforeRun: Boolean = false,
     var useShizukuElevation: Boolean = false,
@@ -306,7 +306,7 @@ data class GlobalSettings(
         put("showTouchIndicator", showTouchIndicator)
         put("autoCollapseOnRun", autoCollapseOnRun)
         put("autoCollapseOnLandscape", autoCollapseOnLandscape)
-        put("volumeDownLongPressStop", volumeDownLongPressStop)
+        put("pauseOnScreenOff", pauseOnScreenOff)
         put("markerSizeDp", markerSizeDp)
         put("countdownBeforeRun", countdownBeforeRun)
         put("useShizukuElevation", useShizukuElevation)
@@ -326,7 +326,7 @@ data class GlobalSettings(
             showTouchIndicator = obj.optBoolean("showTouchIndicator", true),
             autoCollapseOnRun = obj.optBoolean("autoCollapseOnRun", true),
             autoCollapseOnLandscape = obj.optBoolean("autoCollapseOnLandscape", true),
-            volumeDownLongPressStop = obj.optBoolean("volumeDownLongPressStop", true),
+            pauseOnScreenOff = obj.optBoolean("pauseOnScreenOff", true),
             markerSizeDp = obj.optInt("markerSizeDp", 44).coerceIn(24, 64),
             countdownBeforeRun = obj.optBoolean("countdownBeforeRun", false),
             useShizukuElevation = obj.optBoolean("useShizukuElevation", false),
