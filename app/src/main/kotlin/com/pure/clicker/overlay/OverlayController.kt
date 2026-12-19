@@ -1743,7 +1743,7 @@ class OverlayController(
                 btn.setTextColor(if (active) Color.WHITE else 0xFFCBD5E1.toInt())
             }
         }
-        listOf("20ms" to 20L, "50ms" to 50L, "100ms" to 100L, "200ms" to 200L, "500ms" to 500L)
+        UiKit.clickIntervalPresets
             .forEachIndexed { idx, (label, ms) ->
                 val chip = UiKit.makePillButton(ctx, label, UiKit.BG_SURFACE, 0xFFCBD5E1.toInt(), 11f, 4, 4) {
                     etInt.setText(ms.toString())

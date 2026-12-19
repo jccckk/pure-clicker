@@ -28,6 +28,8 @@ import android.widget.Switch
 import android.widget.TextView
 
 object UiKit {
+    val clickIntervalPresets = listOf(20L, 50L, 100L, 200L, 500L).map { "${it}ms" to it }
+
     const val BG_SURFACE = 0xFF283548.toInt()
     const val BORDER = 0xFF334155.toInt()
     const val TEXT_PRIMARY = 0xFFF8FAFC.toInt()

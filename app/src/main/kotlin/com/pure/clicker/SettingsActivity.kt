@@ -352,15 +352,8 @@ class SettingsActivity : Activity() {
         content.addView(sectionHeader("快捷点击间隔预设"))
         val presetCard = UiKit.makeIosCard(this, radiusDp = 18f, padH = 10, padV = 10, elevationDp = 3f)
         val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val presets = listOf(
-            "1000ms" to 1000L,
-            "200ms" to 200L,
-            "100ms" to 100L,
-            "50ms" to 50L,
-            "极速20ms" to 20L
-        )
         presetChips.clear()
-        presets.forEachIndexed { idx, (label, ms) ->
+        UiKit.clickIntervalPresets.forEachIndexed { idx, (label, ms) ->
             val chip = TextView(this).apply {
                 text = label
                 textSize = 11.5f
