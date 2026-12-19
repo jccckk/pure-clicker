@@ -28,14 +28,30 @@ function Invoke-Adb {
 
 function Dump-UiXml {
   param([string]$LocalPath)
+  # MuMu Android 15 can exit 139 on the uiautomator shutdown thread after writing XML.
+  # Use a unique file and check the actual hierarchy so a stale dump can never pass.
+  $remote = "/sdcard/pc_smoke_$([guid]::NewGuid().ToString('N')).xml"
   try {
-    Invoke-Adb @("shell", "uiautomator", "dump", "/sdcard/pc_smoke_ui.xml") | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "UI dump failed" }
+    try {
+      $output = Invoke-Adb @("shell", "uiautomator", "dump", $remote) | Out-String
+      $dumpExit = $LASTEXITCODE
+    } finally {
+      Ensure-A11yBound
+    }
+    if ($dumpExit -ne 0 -and ($dumpExit -ne 139 -or -not $output.Contains($remote))) {
+      throw "UI dump failed ($dumpExit): $output"
+    }
+    Invoke-Adb @("pull", $remote, $LocalPath) | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Cannot read fresh UI dump" }
+    $xml = [xml](Get-Content $LocalPath -Raw -Encoding UTF8)
+    if (-not $xml.SelectSingleNode("/hierarchy//node[@package='com.pure.clicker']")) {
+      throw "UI dump does not contain the clicker"
+    }
+    if ($dumpExit -eq 139) { Write-Warning "uiautomator exited 139 after writing a valid hierarchy" }
+    return $xml
   } finally {
-    Ensure-A11yBound
+    Invoke-Adb @("shell", "rm", "-f", $remote) | Out-Null
   }
-  Invoke-Adb @("pull", "/sdcard/pc_smoke_ui.xml", $LocalPath) | Out-Null
-  return [xml](Get-Content $LocalPath -Encoding UTF8)
 }
 
 function Get-Center {
@@ -217,4 +233,6 @@ if ($crashes -and $crashes.Count -gt 0) {
   throw "FAIL: AndroidRuntime crash detected:`n$($crashes -join "`n")"
 }
 
-Write-Host "PASS: All smoke checks passed (markers NOT_TOUCHABLE=$markerWinCount, canvas count=$receivedCount, WM stop verified, 0 crashes)."
+$nativeCrashes = Invoke-Adb @("logcat", "-b", "crash", "-d") | Select-String "Cmdline: com\.pure\.clicker|>>> com\.pure\.clicker"
+if ($nativeCrashes) { throw "FAIL: native app crash detected: $nativeCrashes" }
+Write-Host "PASS: All smoke checks passed (markers NOT_TOUCHABLE=$markerWinCount, canvas count=$receivedCount, WM stop verified, 0 app crashes)."
