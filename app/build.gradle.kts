@@ -8,22 +8,17 @@ plugins {
 }
 
 fun resolveGitSha(): String = try {
-  val proc = ProcessBuilder("git", "rev-parse", "--short=7", "HEAD")
-    .directory(rootProject.projectDir)
-    .redirectErrorStream(true)
-    .start()
-  val sha = proc.inputStream.bufferedReader().readText().trim()
-  proc.waitFor()
-  val dirtyProc = ProcessBuilder("git", "status", "--porcelain")
-    .directory(rootProject.projectDir)
-    .redirectErrorStream(true)
-    .start()
-  val dirty = dirtyProc.inputStream.bufferedReader().readText().trim().isNotEmpty()
-  dirtyProc.waitFor()
-  if (sha.matches(Regex("[0-9a-fA-F]{7,}"))) {
-    if (dirty) "$sha-dirty" else sha
-  } else {
-    "nogit"
+  // Use Gradle's process environment so empty Git configuration values survive on Windows.
+  fun git(vararg args: String): String = providers.exec {
+    workingDir(rootProject.projectDir)
+    commandLine("git", *args)
+  }.standardOutput.asText.get().trim()
+
+  val sha = git("rev-parse", "--short=7", "HEAD")
+  when {
+    !sha.matches(Regex("[0-9a-fA-F]{7,}")) -> "nogit"
+    git("status", "--porcelain").isNotEmpty() -> "$sha-dirty"
+    else -> sha
   }
 } catch (_: Exception) {
   "nogit"
