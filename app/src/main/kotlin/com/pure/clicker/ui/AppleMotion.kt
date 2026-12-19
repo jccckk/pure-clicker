@@ -6,9 +6,12 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
@@ -63,10 +66,22 @@ object AppleMotion {
     // keep the backdrop smoothly receded without flickering or prematurely restoring.
     private val activeDepthModalCounts = WeakHashMap<Activity, Int>()
 
+    // Cached singletons to avoid allocating native PathInterpolator LUTs on every touch/frame
+    private val cachedAppleCurve: PathInterpolator by lazy { PathInterpolator(0.32f, 0.72f, 0f, 1f) }
+    private val cachedDefaultSpring: TimeInterpolator = TimeInterpolator { fraction ->
+        evaluateSpring(fraction, SPRING_STIFFNESS, SPRING_DAMPING, SPRING_MASS)
+    }
+
+    // Cached reduced-motion flag updated instantly via ContentObserver (zero Binder IPC on touch/draw)
+    @Volatile
+    private var cachedReducedMotion: Boolean? = null
+    @Volatile
+    private var reducedMotionObserverRegistered: Boolean = false
+
     /**
      * Exact Apple iOS / macOS ease curve: cubic-bezier(0.32, 0.72, 0, 1).
      */
-    fun appleCurve(): PathInterpolator = PathInterpolator(0.32f, 0.72f, 0f, 1f)
+    fun appleCurve(): PathInterpolator = cachedAppleCurve
 
     /**
      * High-response critically-near-damped spring interpolator (crisp start, velvety settle, no wobble).
@@ -75,8 +90,13 @@ object AppleMotion {
         stiffness: Float = SPRING_STIFFNESS,
         damping: Float = SPRING_DAMPING,
         mass: Float = SPRING_MASS
-    ): TimeInterpolator = TimeInterpolator { fraction ->
-        evaluateSpring(fraction, stiffness, damping, mass)
+    ): TimeInterpolator {
+        if (stiffness == SPRING_STIFFNESS && damping == SPRING_DAMPING && mass == SPRING_MASS) {
+            return cachedDefaultSpring
+        }
+        return TimeInterpolator { fraction ->
+            evaluateSpring(fraction, stiffness, damping, mass)
+        }
     }
 
     /**
@@ -126,20 +146,57 @@ object AppleMotion {
 
     /**
      * Respects Android system reduced-motion / animator-off accessibility setting.
+     * Cached in memory and invalidated live via ContentObserver so touch/draw paths never block on Settings Binder IPC.
      */
-    fun isReducedMotion(context: Context): Boolean = runCatching {
+    fun isReducedMotion(context: Context): Boolean {
+        ensureReducedMotionObserver(context)
+        cachedReducedMotion?.let { return it }
+        val value = readReducedMotion(context)
+        cachedReducedMotion = value
+        return value
+    }
+
+    private fun readReducedMotion(context: Context): Boolean = runCatching {
+        val resolver = context.contentResolver
         val animScale = Settings.Global.getFloat(
-            context.contentResolver,
+            resolver,
             Settings.Global.ANIMATOR_DURATION_SCALE,
             1f
         )
         val transScale = Settings.Global.getFloat(
-            context.contentResolver,
+            resolver,
             Settings.Global.TRANSITION_ANIMATION_SCALE,
             1f
         )
         animScale <= 0f || transScale <= 0f
     }.getOrDefault(false)
+
+    private fun ensureReducedMotionObserver(context: Context) {
+        if (reducedMotionObserverRegistered) return
+        synchronized(this) {
+            if (reducedMotionObserverRegistered) return
+            val appCtx = context.applicationContext ?: context
+            runCatching {
+                val resolver = appCtx.contentResolver
+                val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                    override fun onChange(selfChange: Boolean) {
+                        cachedReducedMotion = readReducedMotion(appCtx)
+                    }
+                }
+                resolver.registerContentObserver(
+                    Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+                    false,
+                    observer
+                )
+                resolver.registerContentObserver(
+                    Settings.Global.getUriFor(Settings.Global.TRANSITION_ANIMATION_SCALE),
+                    false,
+                    observer
+                )
+                reducedMotionObserverRegistered = true
+            }
+        }
+    }
 
     fun effectiveDuration(context: Context, durationMs: Long): Long =
         if (isReducedMotion(context)) 0L else durationMs
@@ -157,11 +214,10 @@ object AppleMotion {
     ) {
         val clampedScale = pressedScale.coerceIn(MIN_PRESSED_SCALE, MAX_PRESSED_SCALE)
         view.setOnTouchListener { v, event ->
-            val reduced = isReducedMotion(v.context)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.animate().cancel()
-                    if (reduced) {
+                    if (isReducedMotion(v.context)) {
                         v.alpha = PRESSED_ALPHA
                     } else {
                         v.animate()
@@ -175,7 +231,7 @@ object AppleMotion {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.animate().cancel()
-                    if (reduced) {
+                    if (isReducedMotion(v.context)) {
                         v.scaleX = 1f
                         v.scaleY = 1f
                         v.alpha = 1f

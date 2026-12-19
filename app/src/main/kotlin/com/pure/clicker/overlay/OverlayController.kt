@@ -107,6 +107,7 @@ class OverlayController(
         } else {
             if (!temporarilyHidden) return false
             temporarilyHidden = false
+            cancelBarEntranceAnimation(snapToVisible = true)
             controlBarView?.visibility = View.VISIBLE
             applyMarkerVisibility()
             return true
@@ -168,6 +169,7 @@ class OverlayController(
     private var collapseProgress: Float = 1f
     private var collapseAnimating: Boolean = false
     private var pendingExpandPreDraw: ViewTreeObserver.OnPreDrawListener? = null
+    private var pendingEntrancePreDraw: ViewTreeObserver.OnPreDrawListener? = null
     private var playStopBtn: SidebarIconButton? = null
     private var stopResetBtn: SidebarIconButton? = null
     private var hideBtn: SidebarIconButton? = null
@@ -569,7 +571,8 @@ class OverlayController(
         pendingExternalTask = null
         temporarilyHidden = false
         markersSuppressedForDialog = false
-        if (controlBarView == null) {
+        val newlyAttached = controlBarView == null
+        if (newlyAttached) {
             // Sweep any stray/orphaned overlay windows before attaching a fresh control bar
             purgeAllTrackedWindows(service)
             if (!attachControlBar()) {
@@ -583,8 +586,13 @@ class OverlayController(
         } else {
             controlBarView?.visibility = View.VISIBLE
         }
-        ensureTouchIndicator()
-        ensureSwipeLinesOverlay()
+        // Lazy fullscreen Surfaces: avoid allocating 2 MATCH_PARENT windows when idle / no swipe actions
+        if (running && TaskStore.loadSettings(service).showTouchIndicator) {
+            ensureTouchIndicator()
+        }
+        if (hasSwipeAction()) {
+            ensureSwipeLinesOverlay()
+        }
         if (!sameInstance || !sameTaskId || markers.isEmpty()) {
             rebuildMarkers()
         } else {
@@ -592,6 +600,9 @@ class OverlayController(
             applyMarkerVisibility()
         }
         updateControlBarUi()
+        if (newlyAttached) {
+            controlBarRail?.let { playControlBarEntrance(it) }
+        }
         onOverlayStateChanged()
         return true
     }
@@ -699,8 +710,16 @@ class OverlayController(
         }
         // Hide swipe guide overlay while running so zero extra fullscreen layers sit above target apps
         val showMarkers = markersVisible && !temporarilyHidden
-        swipeLinesView?.visibility = if (!isRunning && showMarkers && hasSwipeAction()) View.VISIBLE else View.GONE
-        touchIndicatorView?.visibility = if (isRunning && TaskStore.loadSettings(service).showTouchIndicator) View.VISIBLE else View.GONE
+        val needSwipe = !isRunning && showMarkers && hasSwipeAction()
+        if (needSwipe && swipeLinesView == null) {
+            ensureSwipeLinesOverlay()
+        }
+        swipeLinesView?.visibility = if (needSwipe) View.VISIBLE else View.GONE
+        val needTouchIndicator = isRunning && TaskStore.loadSettings(service).showTouchIndicator
+        if (needTouchIndicator && touchIndicatorView == null) {
+            ensureTouchIndicator()
+        }
+        touchIndicatorView?.visibility = if (needTouchIndicator) View.VISIBLE else View.GONE
         if (isRunning && autoCollapse) {
             if (!panelCollapsed) {
                 collapsedByRun = true
@@ -717,6 +736,10 @@ class OverlayController(
     }
 
     fun flashTouchIndicator(points: List<Point2D>, endPoint: Point2D?) {
+        if (touchIndicatorView == null && running && TaskStore.loadSettings(service).showTouchIndicator) {
+            ensureTouchIndicator()
+            touchIndicatorView?.visibility = View.VISIBLE
+        }
         touchIndicatorView?.addFlash(points, endPoint)
     }
 
@@ -730,6 +753,7 @@ class OverlayController(
         dismissActiveDialog()
         dismissRecorder()
         removeMarkers()
+        cancelBarEntranceAnimation(snapToVisible = false)
         cancelCollapseAnimation(resetVisuals = false)
         controlBarView?.let { safeRemove(it) }
         controlBarView = null
@@ -1099,9 +1123,15 @@ class OverlayController(
             collapseProgress = 1f
         }
 
-        rail.scaleX = 0.86f
-        rail.scaleY = 0.86f
-        rail.alpha = 0f
+        if (!AppleMotion.isReducedMotion(service)) {
+            rail.scaleX = 0.90f
+            rail.scaleY = 0.90f
+            rail.alpha = 0f
+        } else {
+            rail.scaleX = 1f
+            rail.scaleY = 1f
+            rail.alpha = 1f
+        }
         if (!safeAdd(rail, lp)) {
             Log.e(TAG, "Failed to attach floating control bar")
             controlBarRail = null
@@ -1115,27 +1145,65 @@ class OverlayController(
             foldDividerView = null
             return false
         }
-        if (AppleMotion.isReducedMotion(service)) {
-            rail.scaleX = 1f
-            rail.scaleY = 1f
-            rail.alpha = 1f
-        } else {
-            rail.animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .alpha(1f)
-                .setDuration(AppleMotion.DURATION_MICRO_MS)
-                .setInterpolator(AppleMotion.springInterpolator())
-                .start()
-        }
         controlBarView = rail
         controlBarParams = lp
         lastObservedLandscape = horizontal
         lastObservedWidth = swNow
         lastObservedHeight = shNow
         registerDisplayListener()
-        onOverlayStateChanged()
         return true
+    }
+
+    private fun cancelBarEntranceAnimation(snapToVisible: Boolean) {
+        pendingEntrancePreDraw?.let { listener ->
+            controlBarRail?.viewTreeObserver?.let { vto ->
+                if (vto.isAlive) vto.removeOnPreDrawListener(listener)
+            }
+        }
+        pendingEntrancePreDraw = null
+        controlBarRail?.let { rail ->
+            rail.animate().cancel()
+            if (snapToVisible) {
+                rail.scaleX = 1f
+                rail.scaleY = 1f
+                rail.alpha = 1f
+            }
+        }
+    }
+
+    private fun playControlBarEntrance(rail: CollapsiblePillLayout) {
+        cancelBarEntranceAnimation(snapToVisible = false)
+        if (AppleMotion.isReducedMotion(service)) {
+            rail.scaleX = 1f
+            rail.scaleY = 1f
+            rail.alpha = 1f
+            return
+        }
+        rail.scaleX = 0.90f
+        rail.scaleY = 0.90f
+        rail.alpha = 0f
+        // Start entrance animation on first pre-draw AFTER all WindowManager.addView IPCs finish,
+        // so frame 0 renders cleanly at 60/120fps without dropping frames behind marker creation.
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                val vto = rail.viewTreeObserver
+                if (vto.isAlive) vto.removeOnPreDrawListener(this)
+                if (pendingEntrancePreDraw === this) pendingEntrancePreDraw = null
+                if (controlBarRail !== rail) return true
+                rail.pivotX = rail.width * 0.5f
+                rail.pivotY = rail.height * 0.5f
+                rail.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(AppleMotion.DURATION_MICRO_MS)
+                    .setInterpolator(AppleMotion.appleCurve())
+                    .start()
+                return true
+            }
+        }
+        pendingEntrancePreDraw = listener
+        rail.viewTreeObserver.addOnPreDrawListener(listener)
     }
 
     private fun cancelCollapseAnimation(resetVisuals: Boolean) {
@@ -1248,6 +1316,7 @@ class OverlayController(
         if (!targetChanged && !collapseAnimating && pendingExpandPreDraw == null) {
             return
         }
+        cancelBarEntranceAnimation(snapToVisible = true)
 
         // Reduced motion: instant zero-jank switch with single WindowManager update
         if (AppleMotion.isReducedMotion(service)) {
@@ -2214,7 +2283,9 @@ class OverlayController(
         refreshSwipeLines()
         applyMarkerVisibility()
         if (running) {
-            touchIndicatorView?.visibility = if (TaskStore.loadSettings(service).showTouchIndicator) View.VISIBLE else View.GONE
+            val needTouch = TaskStore.loadSettings(service).showTouchIndicator
+            if (needTouch && touchIndicatorView == null) ensureTouchIndicator()
+            touchIndicatorView?.visibility = if (needTouch) View.VISIBLE else View.GONE
         }
     }
 
@@ -2262,6 +2333,9 @@ class OverlayController(
         val segs = task.actions
             .filter { it.type == ActionType.SWIPE }
             .map { SwipeLinesOverlayView.SwipeSegment(it.x, it.y, it.endX, it.endY, it.type.colorHex) }
+        if (segs.isNotEmpty() && swipeLinesView == null) {
+            ensureSwipeLinesOverlay()
+        }
         swipeLinesView?.updateSegments(segs)
         swipeLinesView?.visibility = if (!running && markersVisible && !temporarilyHidden && segs.isNotEmpty()) View.VISIBLE else View.GONE
     }

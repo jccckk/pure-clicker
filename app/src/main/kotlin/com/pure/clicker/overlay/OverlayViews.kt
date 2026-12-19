@@ -650,6 +650,10 @@ class SidebarIconButton(
         invalidate()
     }
 
+    private var cachedShaderW = 0
+    private var cachedShaderH = 0
+    private var cachedShaderColor = Color.TRANSPARENT
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
@@ -670,37 +674,40 @@ class SidebarIconButton(
         }
 
         if (isFilledTile) {
+            if (cachedShaderW != width || cachedShaderH != height || cachedShaderColor != tileBgColor) {
+                cachedShaderW = width
+                cachedShaderH = height
+                cachedShaderColor = tileBgColor
+                val topTint = UiKit.blendColor(tileBgColor, Color.WHITE, 0.14f)
+                val botTint = UiKit.blendColor(tileBgColor, Color.BLACK, 0.16f)
+                bgPaint.shader = LinearGradient(0f, 0f, 0f, h, topTint, botTint, Shader.TileMode.CLAMP)
+                glassSheenPaint.shader = RadialGradient(
+                    w * 0.5f, -h * 0.18f, w * 0.82f,
+                    intArrayOf(0x3EFFFFFF, 0x10FFFFFF, 0x00FFFFFF),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                glassRimPaint.shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    0x60FFFFFF, 0x1CFFFFFF,
+                    Shader.TileMode.CLAMP
+                )
+            }
             // Liquid Glass 3D squircle preserving exact button color with lush depth + refined specular sheen
-            val topTint = UiKit.blendColor(tileBgColor, Color.WHITE, 0.14f)
-            val botTint = UiKit.blendColor(tileBgColor, Color.BLACK, 0.16f)
-            bgPaint.shader = LinearGradient(0f, 0f, 0f, h, topTint, botTint, Shader.TileMode.CLAMP)
             tmpRect.set(0f, 0f, w, h)
             canvas.drawRoundRect(tmpRect, r, r, bgPaint)
-            bgPaint.shader = null
 
             // Clipped upper liquid-glass specular dome (glossy without chalky washout)
             canvas.save()
             clipPath.reset()
             clipPath.addRoundRect(tmpRect, r, r, Path.Direction.CW)
             canvas.clipPath(clipPath)
-            glassSheenPaint.shader = RadialGradient(
-                w * 0.5f, -h * 0.18f, w * 0.82f,
-                intArrayOf(0x3EFFFFFF, 0x10FFFFFF, 0x00FFFFFF),
-                floatArrayOf(0f, 0.55f, 1f),
-                Shader.TileMode.CLAMP
-            )
             canvas.drawRect(0f, 0f, w, h * 0.54f, glassSheenPaint)
             canvas.restore()
 
             // Crisp hairline frosted glass rim (top brighter, bottom softer)
-            glassRimPaint.shader = LinearGradient(
-                0f, 0f, 0f, h,
-                0x60FFFFFF, 0x1CFFFFFF,
-                Shader.TileMode.CLAMP
-            )
             val inset = glassRimPaint.strokeWidth / 2f
             canvas.drawRoundRect(inset, inset, w - inset, h - inset, r - inset, r - inset, glassRimPaint)
-            glassRimPaint.shader = null
         }
         if (pressedVisual) {
             canvas.drawRoundRect(0f, 0f, w, h, r, r, pressOverlayPaint)

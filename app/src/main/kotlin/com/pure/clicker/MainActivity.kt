@@ -82,21 +82,41 @@ class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingAutoPromptRunnable: Runnable? = null
 
-    private var lastPlansRenderKey: String = ""
+    private var lastPlansStructureKey: String = ""
+    private var lastPlansFullKey: String = ""
+    private var lastOverlayActionAtMs: Long = 0L
+    private val planCardHolders = mutableListOf<PlanCardHolder>()
+    private var serviceSyncScheduled: Boolean = false
+    private val serviceSyncRunnable = Runnable {
+        serviceSyncScheduled = false
+        if (isFinishing || isDestroyed) return@Runnable
+        refreshActivePlanCard()
+        if (activeTab == 1) {
+            renderPlansList()
+        }
+        syncAccessibilityState(allowAutoDialog = false)
+    }
+
+    private class PlanCardHolder(
+        val card: LinearLayout,
+        val badgeFrame: FrameLayout,
+        val badgeIcon: AppleIconView,
+        val titleTv: TextView,
+        val orientTagTv: TextView,
+        val statusTagTv: TextView,
+        val metaTv: TextView,
+        val chevronView: AppleIconView,
+        var task: ClickTask,
+        var isSelected: Boolean,
+        var isRunningThis: Boolean,
+        var isPausedThis: Boolean,
+        var visualStateKey: String = ""
+    )
 
     private val serviceListener: () -> Unit = {
-        runOnUiThread {
-            if (isFinishing || isDestroyed) return@runOnUiThread
-            refreshActivePlanCard()
-            if (activeTab == 1) {
-                val svc = ClickerAccessibilityService.instance
-                val renderKey = "${svc?.isOverlayShowing}|${svc?.currentOverlayTask?.id}|${svc?.isTaskRunning}|${svc?.isTaskPaused}|${svc?.isRecording}"
-                if (renderKey != lastPlansRenderKey) {
-                    lastPlansRenderKey = renderKey
-                    renderPlansList()
-                }
-            }
-            syncAccessibilityState(allowAutoDialog = false)
+        if (!serviceSyncScheduled) {
+            serviceSyncScheduled = true
+            mainHandler.post(serviceSyncRunnable)
         }
     }
 
@@ -673,16 +693,66 @@ class MainActivity : Activity() {
         return root
     }
 
-    private fun renderPlansList() {
+    private fun renderPlansList(forceRebuild: Boolean = false, optimisticActiveId: String? = null) {
         if (!::plansListContainer.isInitialized) return
-        val prevScrollY = plansScrollView?.scrollY ?: 0
-        plansListContainer.removeAllViews()
         val (sw, sh) = TaskStore.screenSize(this)
         val isLandscape = sw > sh
         val tasks = TaskStore.loadTasks(this)
         val svc = ClickerAccessibilityService.instance
         val overlayTaskId = if (svc?.isOverlayShowing == true) svc.currentOverlayTask?.id else null
-        val activeId = overlayTaskId ?: TaskStore.getActiveTask(this)?.id
+        val activeId = optimisticActiveId ?: overlayTaskId ?: TaskStore.getActiveTask(this)?.id
+        val runningTaskId = if (svc?.isTaskRunning == true) svc.currentOverlayTask?.id else null
+        val pausedTaskId = if (svc?.isTaskPaused == true) svc.currentOverlayTask?.id else null
+
+        val structureKey = buildString {
+            append(isLandscape).append('|')
+            for (t in tasks) append(t.id).append(',')
+        }
+        val fullKey = buildString {
+            append(structureKey).append('|')
+            append(activeId).append('|').append(runningTaskId).append('|').append(pausedTaskId).append('|')
+            for (t in tasks) {
+                val perLoop = t.actions.sumOf { it.repeatCount.coerceAtLeast(1).toLong() }
+                val firstType = t.actions.firstOrNull()?.type?.ordinal ?: -1
+                append(t.id).append(':').append(t.name).append(':').append(t.actions.size)
+                    .append(':').append(t.loopCount).append(':').append(perLoop)
+                    .append(':').append(t.refWidth).append('x').append(t.refHeight)
+                    .append(':').append(firstType).append(';')
+            }
+        }
+        if (!forceRebuild && fullKey == lastPlansFullKey && plansListContainer.childCount > 0) {
+            return
+        }
+
+        // Fast path: task list structure unchanged -> update existing cards in-place!
+        // Preserves button spring-rebound animations, avoids View churn, and avoids LayoutTransition storms.
+        if (!forceRebuild &&
+            tasks.isNotEmpty() &&
+            structureKey == lastPlansStructureKey &&
+            planCardHolders.size == tasks.size &&
+            plansListContainer.childCount == tasks.size
+        ) {
+            for (i in tasks.indices) {
+                val task = tasks[i]
+                val holder = planCardHolders[i]
+                bindPlanCardHolder(
+                    holder = holder,
+                    task = task,
+                    isSelected = task.id == activeId,
+                    isRunningThis = runningTaskId == task.id,
+                    isPausedThis = pausedTaskId == task.id
+                )
+            }
+            lastPlansFullKey = fullKey
+            return
+        }
+
+        val prevScrollY = plansScrollView?.scrollY ?: 0
+        // Detach LayoutTransition during bulk structural rebuild so only single-card deletes animate smoothly.
+        val savedTransition = plansListContainer.layoutTransition
+        plansListContainer.layoutTransition = null
+        plansListContainer.removeAllViews()
+        planCardHolders.clear()
 
         if (tasks.isEmpty()) {
             val emptyCard = UiKit.makeIosCard(this, radiusDp = 20f, padH = 18, padV = 28)
@@ -696,217 +766,316 @@ class MainActivity : Activity() {
         } else {
             for (task in tasks) {
                 val isSelected = task.id == activeId
-                val isRunningThis = svc?.isTaskRunning == true && svc.currentOverlayTask?.id == task.id
-                val isPausedThis = svc?.isTaskPaused == true && svc.currentOverlayTask?.id == task.id
-                val card = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = UiKit.roundedBg(
-                        UiKit.IOS_CARD,
-                        UiKit.dpF(this@MainActivity, 20f),
-                        UiKit.dp(this@MainActivity, if (isSelected) 2 else 1),
-                        if (isRunningThis) UiKit.IOS_GREEN else if (isSelected) UiKit.IOS_BLUE else 0xFFDCE5F2.toInt()
-                    )
-                    UiKit.applySoftShadow(this, elevationDp = if (isSelected) 6f else 3f, shadowTint = if (isSelected) 0xFF3B82F6.toInt() else 0xFF94A3B8.toInt())
-                    val ph = UiKit.dp(this@MainActivity, 14)
-                    val pv = UiKit.dp(this@MainActivity, 12)
-                    setPadding(ph, pv, ph, pv)
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = UiKit.dp(this@MainActivity, 10) }
-                    UiKit.attachPressBounce(this, pressedScale = 0.985f)
-                    setOnClickListener { handlePlanCardTap(task, isSelected) }
-                }
-
-                val topRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                val firstType = task.actions.firstOrNull()?.type ?: ActionType.SINGLE_CLICK
-                val (iconType, iconTint, iconBg) = AppleIconView.forActionType(firstType)
-                val badge = FrameLayout(this).apply {
-                    val sz = UiKit.dp(this@MainActivity, 40)
-                    layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = UiKit.dp(this@MainActivity, 11) }
-                    background = UiKit.roundedBg(iconBg, UiKit.dpF(this@MainActivity, 11f))
-                    addView(AppleIconView(this@MainActivity, iconType, iconTint, 1.9f), FrameLayout.LayoutParams(
-                        UiKit.dp(this@MainActivity, 21), UiKit.dp(this@MainActivity, 21), Gravity.CENTER
-                    ))
-                }
-
-                val textCol = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                val titleLine = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                titleLine.addView(TextView(this).apply {
-                    text = task.name
-                    textSize = 15.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(UiKit.IOS_TEXT_PRIMARY)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                if (task.refWidth > 0 && task.refHeight > 0 && task.refWidth != task.refHeight) {
-                    val isLandPlan = task.refWidth > task.refHeight
-                    titleLine.addView(TextView(this).apply {
-                        text = if (isLandPlan) "横屏" else "竖屏"
-                        textSize = 10.5f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(if (isLandPlan) 0xFF0F766E.toInt() else 0xFF64748B.toInt())
-                        background = UiKit.roundedBg(if (isLandPlan) 0xFFE6FFFA.toInt() else UiKit.IOS_CARD_TINT, UiKit.dpF(this@MainActivity, 99f))
-                        setPadding(UiKit.dp(this@MainActivity, 7), UiKit.dp(this@MainActivity, 2), UiKit.dp(this@MainActivity, 7), UiKit.dp(this@MainActivity, 2))
-                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                            marginStart = UiKit.dp(this@MainActivity, 5)
-                        }
-                    })
-                }
-                if (isRunningThis || isPausedThis || isSelected) {
-                    val tagText = when {
-                        isRunningThis -> "运行中"
-                        isPausedThis -> "已暂停"
-                        else -> "当前"
-                    }
-                    val tagFg = when {
-                        isRunningThis -> UiKit.IOS_GREEN
-                        isPausedThis -> UiKit.IOS_ORANGE
-                        else -> UiKit.IOS_BLUE
-                    }
-                    val tagBg = when {
-                        isRunningThis -> 0xFFE7F8EC.toInt()
-                        isPausedThis -> 0xFFFFF4E5.toInt()
-                        else -> UiKit.IOS_BLUE_LIGHT
-                    }
-                    titleLine.addView(TextView(this).apply {
-                        text = tagText
-                        textSize = 11f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(tagFg)
-                        background = UiKit.roundedBg(tagBg, UiKit.dpF(this@MainActivity, 99f))
-                        setPadding(UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 2), UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 2))
-                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                            marginStart = UiKit.dp(this@MainActivity, 5)
-                        }
-                    })
-                }
-                val perLoopClicks = task.actions.sumOf { it.repeatCount.coerceAtLeast(1).toLong() }
-                val loopLabel = when {
-                    task.loopCount == 0 -> "无限循环"
-                    perLoopClicks > 0L -> "循环 ${task.loopCount} 轮（共 ${perLoopClicks * task.loopCount} 次）"
-                    else -> "循环 ${task.loopCount} 轮"
-                }
-                textCol.addView(titleLine)
-                textCol.addView(TextView(this).apply {
-                    text = "${task.actions.size} 步 · $loopLabel"
-                    textSize = 12f
-                    setTextColor(UiKit.IOS_TEXT_SECONDARY)
-                    setPadding(0, UiKit.dp(this@MainActivity, 2), 0, 0)
-                })
-
-                topRow.addView(badge)
-                topRow.addView(textCol)
-                if (isSelected) {
-                    val chev = AppleIconView(this, AppleIconType.CHEVRON_RIGHT, UiKit.IOS_BLUE, 2.0f)
-                    topRow.addView(
-                        chev,
-                        LinearLayout.LayoutParams(UiKit.dp(this, 14), UiKit.dp(this, 14)).apply {
-                            marginStart = UiKit.dp(this@MainActivity, 6)
-                        }
-                    )
-                }
-
-                val btnRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, UiKit.dp(this@MainActivity, 10), 0, 0)
-                }
-                fun pill(label: String, bg: Int, fg: Int, isLast: Boolean = false, onClick: () -> Unit): TextView = TextView(this).apply {
-                    text = label
-                    textSize = if (isLandscape) 12f else 11.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(fg)
-                    gravity = Gravity.CENTER
-                    maxLines = 1
-                    background = UiKit.roundedBg(bg, UiKit.dpF(this@MainActivity, 12f))
-                    val ph = UiKit.dp(this@MainActivity, if (isLandscape) 12 else 4)
-                    setPadding(ph, UiKit.dp(this@MainActivity, 6), ph, UiKit.dp(this@MainActivity, 6))
-                    layoutParams = if (isLandscape) {
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                            if (!isLast) marginEnd = UiKit.dp(this@MainActivity, 8)
-                        }
-                    } else {
-                        // Equal-weight flex in portrait prevents right-edge clipping of 「删」 on 360dp phones
-                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            if (!isLast) marginEnd = UiKit.dp(this@MainActivity, 5)
-                        }
-                    }
-                    UiKit.attachPressBounce(this, pressedScale = 0.92f)
-                    setOnClickListener { onClick() }
-                }
-
-                btnRow.addView(pill("启用", UiKit.IOS_BLUE, Color.WHITE) {
-                    ensureService { s ->
-                        if (s.isRecording) {
-                            Toast.makeText(this, "当前正在手势录制中，请先完成或取消录制", Toast.LENGTH_SHORT).show()
-                            return@ensureService
-                        }
-                        TaskStore.setActiveTaskId(this, task.id)
-                        if ((s.isTaskRunning || s.isTaskPaused) && s.currentOverlayTask?.id == task.id) {
-                            Toast.makeText(this, "「${task.name}」已在运行/暂停中", Toast.LENGTH_SHORT).show()
-                        } else {
-                            val ok = s.showTaskOverlay(task)
-                            Toast.makeText(
-                                this,
-                                if (ok) "已启用「${task.name}」并启动悬浮窗" else "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        refreshActivePlanCard()
-                        renderPlansList()
-                    }
-                })
-                btnRow.addView(pill("编辑", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
-                    openTaskEditor(task.id)
-                })
-                btnRow.addView(pill("删除", 0xFFFFECEB.toInt(), UiKit.IOS_RED, isLast = true) {
-                    val runningNote = if (isRunningThis || isPausedThis) "\n（该方案当前正在运行/暂停中，删除将自动停止并关闭浮窗）" else ""
-                    val confirmDlg = AlertDialog.Builder(this)
-                        .setTitle("确认删除方案")
-                        .setMessage("确定要删除「${task.name}」（${task.actions.size} 个动作）吗？删除后也可通过底部撤销条恢复。$runningNote")
-                        .setPositiveButton("确认删除") { _, _ ->
-                            val backup = task.deepCopy()
-                            TaskStore.deleteTask(this, task.id)
-                            val activeSvc = ClickerAccessibilityService.instance
-                            if (activeSvc?.currentOverlayTask?.id == task.id) {
-                                activeSvc.hideOverlay()
-                            }
-                            refreshActivePlanCard()
-                            if (card.parent === plansListContainer) {
-                                plansListContainer.removeView(card)
-                                if (plansListContainer.childCount == 0) {
-                                    renderPlansList()
-                                }
-                            } else {
-                                renderPlansList()
-                            }
-                            showUndoBar(backup)
-                        }
-                        .setNegativeButton("取消", null)
-                        .create()
-                    showDialogWithOverlayHidden(confirmDlg)
-                })
-
-                card.addView(topRow)
-                card.addView(btnRow)
-                plansListContainer.addView(card)
+                val isRunningThis = runningTaskId == task.id
+                val isPausedThis = pausedTaskId == task.id
+                val holder = createPlanCardHolder(task, isSelected, isRunningThis, isPausedThis, isLandscape)
+                planCardHolders.add(holder)
+                plansListContainer.addView(holder.card)
             }
         }
+        plansListContainer.layoutTransition = savedTransition ?: AppleMotion.createSmoothListLayoutTransition(this)
+        lastPlansStructureKey = structureKey
+        lastPlansFullKey = fullKey
 
         if (prevScrollY > 0) {
             plansScrollView?.post { plansScrollView?.scrollTo(0, prevScrollY) }
         }
+    }
+
+    private fun createPlanCardHolder(
+        initialTask: ClickTask,
+        initialSelected: Boolean,
+        initialRunning: Boolean,
+        initialPaused: Boolean,
+        isLandscape: Boolean
+    ): PlanCardHolder {
+        lateinit var holder: PlanCardHolder
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val ph = UiKit.dp(this@MainActivity, 14)
+            val pv = UiKit.dp(this@MainActivity, 12)
+            setPadding(ph, pv, ph, pv)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiKit.dp(this@MainActivity, 10) }
+            UiKit.attachPressBounce(this, pressedScale = 0.985f)
+            setOnClickListener { handlePlanCardTap(holder.task, holder.isSelected) }
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val firstType = initialTask.actions.firstOrNull()?.type ?: ActionType.SINGLE_CLICK
+        val (iconType, iconTint, iconBg) = AppleIconView.forActionType(firstType)
+        val badgeIcon = AppleIconView(this, iconType, iconTint, 1.9f)
+        val badgeFrame = FrameLayout(this).apply {
+            val sz = UiKit.dp(this@MainActivity, 40)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = UiKit.dp(this@MainActivity, 11) }
+            background = UiKit.roundedBg(iconBg, UiKit.dpF(this@MainActivity, 11f))
+            addView(badgeIcon, FrameLayout.LayoutParams(
+                UiKit.dp(this@MainActivity, 21), UiKit.dp(this@MainActivity, 21), Gravity.CENTER
+            ))
+        }
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val titleLine = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleTv = TextView(this).apply {
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.IOS_TEXT_PRIMARY)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val orientTagTv = TextView(this).apply {
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(UiKit.dp(this@MainActivity, 7), UiKit.dp(this@MainActivity, 2), UiKit.dp(this@MainActivity, 7), UiKit.dp(this@MainActivity, 2))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = UiKit.dp(this@MainActivity, 5)
+            }
+        }
+        val statusTagTv = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 2), UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 2))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = UiKit.dp(this@MainActivity, 5)
+            }
+        }
+        titleLine.addView(titleTv)
+        titleLine.addView(orientTagTv)
+        titleLine.addView(statusTagTv)
+
+        val metaTv = TextView(this).apply {
+            textSize = 12f
+            setTextColor(UiKit.IOS_TEXT_SECONDARY)
+            setPadding(0, UiKit.dp(this@MainActivity, 2), 0, 0)
+        }
+        textCol.addView(titleLine)
+        textCol.addView(metaTv)
+
+        val chevronView = AppleIconView(this, AppleIconType.CHEVRON_RIGHT, UiKit.IOS_BLUE, 2.0f).apply {
+            layoutParams = LinearLayout.LayoutParams(UiKit.dp(this@MainActivity, 14), UiKit.dp(this@MainActivity, 14)).apply {
+                marginStart = UiKit.dp(this@MainActivity, 6)
+            }
+        }
+        topRow.addView(badgeFrame)
+        topRow.addView(textCol)
+        topRow.addView(chevronView)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, UiKit.dp(this@MainActivity, 10), 0, 0)
+        }
+        fun pill(label: String, bg: Int, fg: Int, isLast: Boolean = false, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = if (isLandscape) 12f else 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(fg)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            background = UiKit.roundedBg(bg, UiKit.dpF(this@MainActivity, 12f))
+            val ph = UiKit.dp(this@MainActivity, if (isLandscape) 12 else 4)
+            setPadding(ph, UiKit.dp(this@MainActivity, 6), ph, UiKit.dp(this@MainActivity, 6))
+            layoutParams = if (isLandscape) {
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    if (!isLast) marginEnd = UiKit.dp(this@MainActivity, 8)
+                }
+            } else {
+                // Equal-weight flex in portrait prevents right-edge clipping of 「删」 on 360dp phones
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (!isLast) marginEnd = UiKit.dp(this@MainActivity, 5)
+                }
+            }
+            UiKit.attachPressBounce(this, pressedScale = 0.92f)
+            setOnClickListener { onClick() }
+        }
+
+        btnRow.addView(pill("启用", UiKit.IOS_BLUE, Color.WHITE) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastOverlayActionAtMs < 220L) return@pill
+            val targetTask = holder.task
+            ensureService { s ->
+                if (s.isRecording) {
+                    Toast.makeText(this, "当前正在手势录制中，请先完成或取消录制", Toast.LENGTH_SHORT).show()
+                    return@ensureService
+                }
+                lastOverlayActionAtMs = now
+                TaskStore.setActiveTaskId(this, targetTask.id)
+                if ((s.isTaskRunning || s.isTaskPaused) && s.currentOverlayTask?.id == targetTask.id) {
+                    Toast.makeText(this, "「${targetTask.name}」已在运行/暂停中", Toast.LENGTH_SHORT).show()
+                    refreshActivePlanCard()
+                    renderPlansList()
+                } else {
+                    // Update selection highlight immediately while letting the pill's spring release render frame 0
+                    refreshActivePlanCard()
+                    renderPlansList(optimisticActiveId = targetTask.id)
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        val ok = s.showTaskOverlay(targetTask)
+                        Toast.makeText(
+                            this,
+                            if (ok) "已启用「${targetTask.name}」并启动悬浮窗" else "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        })
+        btnRow.addView(pill("编辑", UiKit.IOS_CARD_TINT, UiKit.IOS_TEXT_PRIMARY) {
+            openTaskEditor(holder.task.id)
+        })
+        btnRow.addView(pill("删除", 0xFFFFECEB.toInt(), UiKit.IOS_RED, isLast = true) {
+            val targetTask = holder.task
+            val runningNote = if (holder.isRunningThis || holder.isPausedThis) "\n（该方案当前正在运行/暂停中，删除将自动停止并关闭浮窗）" else ""
+            val confirmDlg = AlertDialog.Builder(this)
+                .setTitle("确认删除方案")
+                .setMessage("确定要删除「${targetTask.name}」（${targetTask.actions.size} 个动作）吗？删除后也可通过底部撤销条恢复。$runningNote")
+                .setPositiveButton("确认删除") { _, _ ->
+                    val backup = targetTask.deepCopy()
+                    TaskStore.deleteTask(this, targetTask.id)
+                    val activeSvc = ClickerAccessibilityService.instance
+                    if (activeSvc?.currentOverlayTask?.id == targetTask.id) {
+                        activeSvc.hideOverlay()
+                    }
+                    refreshActivePlanCard()
+                    if (card.parent === plansListContainer) {
+                        plansListContainer.removeView(card)
+                        planCardHolders.remove(holder)
+                        lastPlansStructureKey = ""
+                        lastPlansFullKey = ""
+                        if (plansListContainer.childCount == 0) {
+                            renderPlansList(forceRebuild = true)
+                        } else {
+                            // Update newly promoted active card highlight in-place without disturbing delete reflow
+                            mainHandler.postDelayed({
+                                if (!isFinishing && !isDestroyed && activeTab == 1) {
+                                    renderPlansList()
+                                }
+                            }, AppleMotion.DURATION_LIST_REFLOW_MS + 20L)
+                        }
+                    } else {
+                        renderPlansList(forceRebuild = true)
+                    }
+                    showUndoBar(backup)
+                }
+                .setNegativeButton("取消", null)
+                .create()
+            showDialogWithOverlayHidden(confirmDlg)
+        })
+
+        card.addView(topRow)
+        card.addView(btnRow)
+
+        holder = PlanCardHolder(
+            card = card,
+            badgeFrame = badgeFrame,
+            badgeIcon = badgeIcon,
+            titleTv = titleTv,
+            orientTagTv = orientTagTv,
+            statusTagTv = statusTagTv,
+            metaTv = metaTv,
+            chevronView = chevronView,
+            task = initialTask,
+            isSelected = initialSelected,
+            isRunningThis = initialRunning,
+            isPausedThis = initialPaused
+        )
+        bindPlanCardHolder(holder, initialTask, initialSelected, initialRunning, initialPaused)
+        return holder
+    }
+
+    private fun bindPlanCardHolder(
+        holder: PlanCardHolder,
+        task: ClickTask,
+        isSelected: Boolean,
+        isRunningThis: Boolean,
+        isPausedThis: Boolean
+    ) {
+        holder.task = task
+        holder.isSelected = isSelected
+        holder.isRunningThis = isRunningThis
+        holder.isPausedThis = isPausedThis
+
+        val perLoopClicks = task.actions.sumOf { it.repeatCount.coerceAtLeast(1).toLong() }
+        val firstType = task.actions.firstOrNull()?.type ?: ActionType.SINGLE_CLICK
+        val newVisualKey = "${task.name}|${task.actions.size}|${task.loopCount}|$perLoopClicks|${task.refWidth}x${task.refHeight}|${firstType.ordinal}|$isSelected|$isRunningThis|$isPausedThis"
+        if (holder.visualStateKey == newVisualKey) return
+        holder.visualStateKey = newVisualKey
+
+        holder.card.background = UiKit.roundedBg(
+            UiKit.IOS_CARD,
+            UiKit.dpF(this, 20f),
+            UiKit.dp(this, if (isSelected) 2 else 1),
+            if (isRunningThis) UiKit.IOS_GREEN else if (isSelected) UiKit.IOS_BLUE else 0xFFDCE5F2.toInt()
+        )
+        UiKit.applySoftShadow(
+            holder.card,
+            elevationDp = if (isSelected) 6f else 3f,
+            shadowTint = if (isSelected) 0xFF3B82F6.toInt() else 0xFF94A3B8.toInt()
+        )
+
+        val (iconType, iconTint, iconBg) = AppleIconView.forActionType(firstType)
+        holder.badgeFrame.background = UiKit.roundedBg(iconBg, UiKit.dpF(this, 11f))
+        holder.badgeIcon.setIcon(iconType, iconTint)
+
+        holder.titleTv.text = task.name
+        if (task.refWidth > 0 && task.refHeight > 0 && task.refWidth != task.refHeight) {
+            val isLandPlan = task.refWidth > task.refHeight
+            holder.orientTagTv.visibility = View.VISIBLE
+            holder.orientTagTv.text = if (isLandPlan) "横屏" else "竖屏"
+            holder.orientTagTv.setTextColor(if (isLandPlan) 0xFF0F766E.toInt() else 0xFF64748B.toInt())
+            holder.orientTagTv.background = UiKit.roundedBg(
+                if (isLandPlan) 0xFFE6FFFA.toInt() else UiKit.IOS_CARD_TINT,
+                UiKit.dpF(this, 99f)
+            )
+        } else {
+            holder.orientTagTv.visibility = View.GONE
+        }
+
+        if (isRunningThis || isPausedThis || isSelected) {
+            holder.statusTagTv.visibility = View.VISIBLE
+            holder.statusTagTv.text = when {
+                isRunningThis -> "运行中"
+                isPausedThis -> "已暂停"
+                else -> "当前"
+            }
+            holder.statusTagTv.setTextColor(
+                when {
+                    isRunningThis -> UiKit.IOS_GREEN
+                    isPausedThis -> UiKit.IOS_ORANGE
+                    else -> UiKit.IOS_BLUE
+                }
+            )
+            holder.statusTagTv.background = UiKit.roundedBg(
+                when {
+                    isRunningThis -> 0xFFE7F8EC.toInt()
+                    isPausedThis -> 0xFFFFF4E5.toInt()
+                    else -> UiKit.IOS_BLUE_LIGHT
+                },
+                UiKit.dpF(this, 99f)
+            )
+        } else {
+            holder.statusTagTv.visibility = View.GONE
+        }
+
+        val loopLabel = when {
+            task.loopCount == 0 -> "无限循环"
+            perLoopClicks > 0L -> "循环 ${task.loopCount} 轮（共 ${perLoopClicks * task.loopCount} 次）"
+            else -> "循环 ${task.loopCount} 轮"
+        }
+        holder.metaTv.text = "${task.actions.size} 步 · $loopLabel"
+        holder.chevronView.visibility = if (isSelected) View.VISIBLE else View.GONE
     }
 
     private fun openTaskEditor(taskId: String) {
@@ -926,20 +1095,23 @@ class MainActivity : Activity() {
                     return
                 }
                 TaskStore.setActiveTaskId(this, task.id)
+                refreshActivePlanCard()
+                renderPlansList(optimisticActiveId = task.id)
                 if (svc?.isOverlayShowing == true) {
                     val wasActive = svc.isTaskRunning || svc.isTaskPaused
-                    val ok = svc.showTaskOverlay(task)
-                    val msg = when {
-                        !ok -> "已切换当前方案「${task.name}」，但浮窗键位刷新失败"
-                        wasActive -> "已停止原任务并切换为「${task.name}」键位，再点一次进编辑"
-                        else -> "已切换为「${task.name}」键位，再点一次进编辑"
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        val ok = svc.showTaskOverlay(task)
+                        val msg = when {
+                            !ok -> "已切换当前方案「${task.name}」，但浮窗键位刷新失败"
+                            wasActive -> "已停止原任务并切换为「${task.name}」键位，再点一次进编辑"
+                            else -> "已切换为「${task.name}」键位，再点一次进编辑"
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this, "已切换当前方案「${task.name}」，再点一次进编辑", Toast.LENGTH_SHORT).show()
                 }
-                refreshActivePlanCard()
-                renderPlansList()
             }
         }
     }
@@ -1138,6 +1310,8 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        mainHandler.removeCallbacks(serviceSyncRunnable)
+        serviceSyncScheduled = false
         pendingAutoPromptRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingAutoPromptRunnable = null
         if (overlayHiddenByDialog) {
@@ -1149,6 +1323,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(serviceSyncRunnable)
+        serviceSyncScheduled = false
         pendingAutoPromptRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingAutoPromptRunnable = null
         undoHideRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -1373,24 +1549,33 @@ class MainActivity : Activity() {
     }
 
     private fun onHeroStartClicked() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastOverlayActionAtMs < 220L) return
         heroOrb.triggerPulseRipple()
         val svc = ClickerAccessibilityService.instance
         if (svc == null) {
             showAccessibilityAutoPrompt()
             return
         }
+        lastOverlayActionAtMs = now
         if (svc.isRecording) {
-            svc.hideOverlay()
             heroOrb.setActiveState(active = false, running = false, animate = true)
             heroLabelTv.text = "启动浮窗"
-            Toast.makeText(this, "已取消并关闭手势录制", Toast.LENGTH_SHORT).show()
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                svc.hideOverlay()
+                Toast.makeText(this, "已取消并关闭手势录制", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         if (svc.isOverlayShowing || svc.isTaskRunning || svc.isTaskPaused) {
-            svc.hideOverlay()
             heroOrb.setActiveState(active = false, running = false, animate = true)
             heroLabelTv.text = "启动浮窗"
-            Toast.makeText(this, "已停止并关闭悬浮窗", Toast.LENGTH_SHORT).show()
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                svc.hideOverlay()
+                Toast.makeText(this, "已停止并关闭悬浮窗", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         var task = TaskStore.getActiveTask(this)
@@ -1409,25 +1594,40 @@ class MainActivity : Activity() {
             TaskStore.setActiveTaskId(this, task.id)
             refreshActivePlanCard()
         }
-        val ok = svc.showTaskOverlay(task)
-        heroOrb.setActiveState(active = ok, running = false, animate = true)
-        heroLabelTv.text = if (ok) "已启动浮窗" else "启动浮窗"
-        if (ok) {
-            Toast.makeText(this, "已启动悬浮控制条（${task.name}）", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(this, "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」", Toast.LENGTH_LONG).show()
+        val targetTask = task
+        // Start orb morph + ripple cleanly on frame 0 before synchronous WindowManager IPCs
+        heroOrb.setActiveState(active = true, running = false, animate = true)
+        heroLabelTv.text = "已启动浮窗"
+        mainHandler.post {
+            if (isFinishing || isDestroyed) return@post
+            val ok = svc.showTaskOverlay(targetTask)
+            if (!ok) {
+                heroOrb.setActiveState(active = false, running = false, animate = true)
+                heroLabelTv.text = "启动浮窗"
+                Toast.makeText(this, "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, "已启动悬浮控制条（${targetTask.name}）", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     private fun launchBlankDraftFromMain() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastOverlayActionAtMs < 220L) return
         ensureService { svc ->
-            val ok = svc.showBlankDraftOverlay()
-            heroOrb.setActiveState(active = ok, running = false, animate = true)
-            heroLabelTv.text = if (ok) "已启动浮窗" else "启动浮窗"
-            if (ok) {
-                Toast.makeText(this, "已新建空白方案，添加键位后将自动保存", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」", Toast.LENGTH_LONG).show()
+            lastOverlayActionAtMs = now
+            heroOrb.setActiveState(active = true, running = false, animate = true)
+            heroLabelTv.text = "已启动浮窗"
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                val ok = svc.showBlankDraftOverlay()
+                if (!ok) {
+                    heroOrb.setActiveState(active = false, running = false, animate = true)
+                    heroLabelTv.text = "启动浮窗"
+                    Toast.makeText(this, "悬浮窗未弹出：请在无障碍设置里重新开关「纯净连点器」", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, "已新建空白方案，添加键位后将自动保存", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -1466,9 +1666,34 @@ class MainActivity : Activity() {
     ) : FrameLayout(context) {
         private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
         private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+        private var glowCx = 0f
+        private var glowCy = 0f
+        private var glowRadius = 0f
 
         init {
             setWillNotDraw(false)
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w <= 0 || h <= 0) return
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            basePaint.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(0xFFF6F9FE.toInt(), 0xFFEEF4FC.toInt(), 0xFFF3F6FA.toInt()),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            glowCx = if (isLandscape) wf * 0.28f else wf * 0.50f
+            glowCy = if (isLandscape) hf * 0.47f else hf * 0.36f
+            glowRadius = maxOf(wf, hf) * 0.52f
+            glowPaint.shader = RadialGradient(
+                glowCx, glowCy, glowRadius,
+                intArrayOf(0x4266B8FF, 0x1E87CEFA, 0x00EEF4FC),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP
+            )
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -1476,25 +1701,10 @@ class MainActivity : Activity() {
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
-
-            basePaint.shader = LinearGradient(
-                0f, 0f, 0f, h,
-                intArrayOf(0xFFF6F9FE.toInt(), 0xFFEEF4FC.toInt(), 0xFFF3F6FA.toInt()),
-                floatArrayOf(0f, 0.45f, 1f),
-                Shader.TileMode.CLAMP
-            )
             canvas.drawRect(0f, 0f, w, h, basePaint)
-
-            val cx = if (isLandscape) w * 0.28f else w * 0.50f
-            val cy = if (isLandscape) h * 0.47f else h * 0.36f
-            val radius = maxOf(w, h) * 0.52f
-            glowPaint.shader = RadialGradient(
-                cx, cy, radius,
-                intArrayOf(0x4266B8FF, 0x1E87CEFA, 0x00EEF4FC),
-                floatArrayOf(0f, 0.48f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(cx, cy, radius, glowPaint)
+            if (glowRadius > 0f) {
+                canvas.drawCircle(glowCx, glowCy, glowRadius, glowPaint)
+            }
         }
     }
 
@@ -1528,11 +1738,22 @@ class MainActivity : Activity() {
             style = Paint.Style.STROKE
             strokeWidth = UiKit.dpF(context, 2.6f)
         }
+        private val iconShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x3800266B
+            style = Paint.Style.FILL
+        }
         private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.FILL
-            setShadowLayer(UiKit.dpF(context, 2.5f), 0f, UiKit.dpF(context, 1.2f), 0x5500266B)
         }
+        private val iconShadowOffsetY = UiKit.dpF(context, 1.35f)
+
+        // Cached GPU shaders to avoid per-frame allocations during ripple/morph animations
+        private var cachedW = 0
+        private var cachedH = 0
+        private var cachedHaloRunning: Boolean? = null
+        private var cachedSphereTop = 0
+        private var cachedSphereBot = 0
 
         init {
             setWillNotDraw(false)
@@ -1561,9 +1782,12 @@ class MainActivity : Activity() {
 
         fun setActiveState(active: Boolean, running: Boolean, animate: Boolean) {
             val changed = (isActive != active) || (isRunning != running)
+            val targetMorph = if (active) 1f else 0f
+            if (!changed && (!animate || morphAnim?.isRunning == true || morphProgress == targetMorph)) {
+                return
+            }
             isActive = active
             isRunning = running
-            val targetMorph = if (active) 1f else 0f
 
             if (!animate || AppleMotion.isReducedMotion(context)) {
                 morphAnim?.cancel()
@@ -1572,21 +1796,19 @@ class MainActivity : Activity() {
                 invalidate()
                 return
             }
-            if (changed || morphProgress != targetMorph) {
-                morphAnim?.cancel()
-                val startM = morphProgress
-                val startC = colorBlend
-                morphAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = AppleMotion.DURATION_TAB_MS
-                    interpolator = AppleMotion.appleCurve()
-                    addUpdateListener {
-                        val f = it.animatedValue as Float
-                        morphProgress = startM + (targetMorph - startM) * f
-                        colorBlend = startC + (targetMorph - startC) * f
-                        invalidate()
-                    }
-                    start()
+            morphAnim?.cancel()
+            val startM = morphProgress
+            val startC = colorBlend
+            morphAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = AppleMotion.DURATION_TAB_MS
+                interpolator = AppleMotion.appleCurve()
+                addUpdateListener {
+                    val f = it.animatedValue as Float
+                    morphProgress = startM + (targetMorph - startM) * f
+                    colorBlend = startC + (targetMorph - startC) * f
+                    invalidate()
                 }
+                start()
             }
         }
 
@@ -1597,12 +1819,35 @@ class MainActivity : Activity() {
             super.onDetachedFromWindow()
         }
 
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            cachedW = w
+            cachedH = h
+            cachedHaloRunning = null
+            cachedSphereTop = 0
+            cachedSphereBot = 0
+            if (w > 0 && h > 0) {
+                val cx = w / 2f
+                val cy = h / 2f
+                val orbR = minOf(w, h) * 0.305f
+                specularPaint.shader = RadialGradient(
+                    cx, cy - orbR * 0.62f, orbR * 0.72f,
+                    intArrayOf(0x88FFFFFF.toInt(), 0x00FFFFFF),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val cx = width / 2f
-            val cy = height / 2f
-            val maxR = minOf(width, height) * 0.49f
-            val orbR = minOf(width, height) * 0.305f
+            val w = width
+            val h = height
+            if (w <= 0 || h <= 0) return
+            val cx = w / 2f
+            val cy = h / 2f
+            val maxR = minOf(w, h) * 0.49f
+            val orbR = minOf(w, h) * 0.305f
 
             val baseTop = 0xFF4CC3FF.toInt()
             val baseBot = 0xFF0062FF.toInt()
@@ -1620,14 +1865,17 @@ class MainActivity : Activity() {
                 canvas.drawCircle(cx, cy, ringRadii[i], radarRingPaint)
             }
 
-            // 2. Soft diffused blue drop bloom halo
-            val haloColor = if (isRunning) 0x48FF3B30 else 0x52007AFF
-            haloPaint.shader = RadialGradient(
-                cx, cy + orbR * 0.14f, orbR * 1.45f,
-                intArrayOf(haloColor, 0x00007AFF),
-                floatArrayOf(0.55f, 1f),
-                Shader.TileMode.CLAMP
-            )
+            // 2. Soft diffused drop bloom halo (cached shader)
+            if (cachedHaloRunning != isRunning || cachedW != w || cachedH != h) {
+                cachedHaloRunning = isRunning
+                val haloColor = if (isRunning) 0x48FF3B30 else 0x52007AFF
+                haloPaint.shader = RadialGradient(
+                    cx, cy + orbR * 0.14f, orbR * 1.45f,
+                    intArrayOf(haloColor, 0x00007AFF),
+                    floatArrayOf(0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
             canvas.drawCircle(cx, cy + orbR * 0.14f, orbR * 1.45f, haloPaint)
 
             // 3. Click ripple wave
@@ -1638,31 +1886,33 @@ class MainActivity : Activity() {
                 canvas.drawCircle(cx, cy, r, pulseRingPaint)
             }
 
-            // 4. Luminous 3D liquid-glass sphere fill
-            spherePaint.shader = RadialGradient(
-                cx - orbR * 0.24f, cy - orbR * 0.30f, orbR * 1.42f,
-                intArrayOf(0xFF8BE2FF.toInt().let { UiKit.blendColor(it, cTop, 0.35f) }, cTop, cBot),
-                floatArrayOf(0f, 0.38f, 1f),
-                Shader.TileMode.CLAMP
-            )
+            // 4. Luminous 3D liquid-glass sphere fill (cached shader; only updated when color changes)
+            if (cachedSphereTop != cTop || cachedSphereBot != cBot || cachedW != w || cachedH != h) {
+                cachedSphereTop = cTop
+                cachedSphereBot = cBot
+                cachedW = w
+                cachedH = h
+                spherePaint.shader = RadialGradient(
+                    cx - orbR * 0.24f, cy - orbR * 0.30f, orbR * 1.42f,
+                    intArrayOf(0xFF8BE2FF.toInt().let { UiKit.blendColor(it, cTop, 0.35f) }, cTop, cBot),
+                    floatArrayOf(0f, 0.38f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
             canvas.drawCircle(cx, cy, orbR, spherePaint)
 
-            // 5. Specular upper glass reflection crescent
-            specularPaint.shader = RadialGradient(
-                cx, cy - orbR * 0.62f, orbR * 0.72f,
-                intArrayOf(0x88FFFFFF.toInt(), 0x00FFFFFF),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
-            )
+            // 5. Specular upper glass reflection crescent (shader cached in onSizeChanged)
             canvas.drawCircle(cx, cy - orbR * 0.12f, orbR * 0.86f, specularPaint)
 
             // 6. Crisp frosted glass rim border
             glassRimPaint.color = 0xE2FFFFFF.toInt()
             canvas.drawCircle(cx, cy, orbR - glassRimPaint.strokeWidth / 2f, glassRimPaint)
 
-            // 7. Smooth video-player ▶ <-> || morph symbol centered cleanly
+            // 7. Smooth video-player ▶ <-> || morph symbol with lightweight offset shadow (no blur pass)
             val iconHalf = orbR * 0.34f
-            UiKit.drawPlayPauseMorph(canvas, cx + (1f - morphProgress) * orbR * 0.04f, cy, iconHalf, morphProgress, iconPaint)
+            val iconCx = cx + (1f - morphProgress) * orbR * 0.04f
+            UiKit.drawPlayPauseMorph(canvas, iconCx, cy + iconShadowOffsetY, iconHalf, morphProgress, iconShadowPaint)
+            UiKit.drawPlayPauseMorph(canvas, iconCx, cy, iconHalf, morphProgress, iconPaint)
         }
     }
 
