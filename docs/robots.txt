@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://jccckk.github.io/pure-clicker/sitemap.xml

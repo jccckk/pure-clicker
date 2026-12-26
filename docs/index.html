@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>纯净连点器 (Pure Clicker) — 仅 231KB、零广告、零联网权限的开源安卓连点器</title>
+  <meta name="description" content="纯净连点器 (Pure Clicker) 是一款开源、零广告、零联网权限、零第三方依赖的 Android 自动连点器与手势录制工具，安装包仅 ~231 KB，支持 Shizuku 底层提权、暂停保留剩余等待时间与息屏自动暂停。">
+  <meta name="keywords" content="纯净连点器,Pure Clicker,安卓连点器,自动连点器,无广告连点器,开源连点器,Android auto clicker,Shizuku,手势录制,无障碍">
+  <link rel="canonical" href="https://jccckk.github.io/pure-clicker/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="纯净连点器 (Pure Clicker) — 极简开源安卓连点器">
+  <meta property="og:description" content="仅 ~231 KB、零广告、零联网权限、支持 Shizuku 提权与息屏自动暂停的开源 Android 自动连点与手势录制工具。">
+  <meta property="og:url" content="https://jccckk.github.io/pure-clicker/">
+  <meta property="og:image" content="https://jccckk.github.io/pure-clicker/screenshots/home.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="纯净连点器 (Pure Clicker)">
+  <meta name="twitter:description" content="Ultra-lightweight (~231 KB), zero-ad, zero-internet-permission open-source Android auto-clicker with Shizuku support.">
+  <meta name="twitter:image" content="https://jccckk.github.io/pure-clicker/screenshots/home.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "纯净连点器 (Pure Clicker)",
+    "operatingSystem": "Android 7.0+",
+    "applicationCategory": "UtilitiesApplication",
+    "softwareVersion": "1.0.38",
+    "fileSize": "231KB",
+    "license": "https://github.com/jccckk/pure-clicker/blob/main/LICENSE",
+    "url": "https://jccckk.github.io/pure-clicker/",
+    "downloadUrl": "https://github.com/jccckk/pure-clicker/releases/latest",
+    "codeRepository": "https://github.com/jccckk/pure-clicker",
+    "description": "极简、纯净、零广告、零联网权限、零第三方依赖的开源 Android 自动连点器与手势录制工具，支持 Shizuku 提权增强与息屏自动暂停。",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "CNY"
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --bg: #f3f6fb;
+      --card: #ffffff;
+      --border: #dde5f0;
+      --text: #0f172a;
+      --sub: #5a6577;
+      --blue: #007aff;
+      --blue-dark: #005ce6;
+      --blue-soft: #eaf3ff;
+      --green: #34c759;
+      --radius: 22px;
+      --shadow: 0 12px 32px rgba(15, 23, 42, 0.06);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--text);
+      font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background:
+        radial-gradient(900px 520px at 50% -120px, rgba(76, 195, 255, 0.28), rgba(238, 244, 252, 0) 70%),
+        linear-gradient(180deg, #f6f9fe 0%, #eef4fc 48%, #f3f6fa 100%);
+    }
+    a { color: var(--blue); text-decoration: none; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 24px 18px 64px; }
+    nav {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 10px 4px 20px;
+    }
+    .brand { font-size: 18px; font-weight: 800; letter-spacing: -0.01em; color: var(--text); display: flex; align-items: center; gap: 10px; }
+    .dot {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #8be2ff, #007aff 60%, #0052e0);
+      box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.14);
+    }
+    .nav-links { display: flex; gap: 18px; font-size: 14px; font-weight: 600; color: var(--sub); }
+    .nav-links a { color: var(--sub); }
+    .nav-links a:hover { color: var(--blue); }
+
+    .hero {
+      background: rgba(255, 255, 255, 0.86);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 28px;
+      box-shadow: var(--shadow);
+      padding: clamp(28px, 5vw, 56px) clamp(20px, 4vw, 48px);
+      text-align: center;
+    }
+    .badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 14px; border-radius: 999px;
+      background: var(--blue-soft); color: var(--blue);
+      font-size: 13px; font-weight: 700;
+    }
+    .badge .live { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+    h1 {
+      margin: 18px 0 12px;
+      font-size: clamp(28px, 4.6vw, 46px);
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      margin: 0 auto 26px; max-width: 720px;
+      color: var(--sub); font-size: clamp(15px, 2vw, 18px);
+    }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 13px 24px; border-radius: 999px;
+      font-size: 15px; font-weight: 700;
+      transition: transform 0.16s cubic-bezier(0.32, 0.72, 0, 1), background-color 0.16s ease;
+    }
+    .btn:active { transform: scale(0.96); }
+    .btn-primary {
+      background: linear-gradient(135deg, #1f93ff, #0066ff);
+      color: #fff;
+      box-shadow: 0 8px 22px rgba(0, 102, 255, 0.28);
+    }
+    .btn-primary:hover { background: linear-gradient(135deg, #1485f0, #0058e0); }
+    .btn-secondary {
+      background: #fff; color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-secondary:hover { border-color: #b7c8e0; }
+    .stats {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+      max-width: 760px; margin: 28px auto 0;
+    }
+    .stat {
+      background: #f8fbff; border: 1px solid #e6edf7; border-radius: 16px;
+      padding: 12px 10px;
+    }
+    .stat strong { display: block; font-size: 18px; color: var(--text); }
+    .stat span { font-size: 12.5px; color: var(--sub); }
+
+    section { margin-top: 34px; }
+    h2 {
+      margin: 0 0 14px; font-size: 23px; letter-spacing: -0.01em;
+    }
+    .grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px 22px;
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.04);
+    }
+    .card h3 { margin: 0 0 6px; font-size: 16.5px; }
+    .card p { margin: 0; font-size: 14.5px; color: var(--sub); }
+
+    .gallery {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px;
+    }
+    figure {
+      margin: 0; background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius); overflow: hidden;
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.04);
+    }
+    .shot-btn {
+      display: block; width: 100%; border: 0; padding: 0;
+      background: #eef4fc; cursor: zoom-in;
+    }
+    figure img { display: block; width: 100%; height: auto; }
+    figcaption { padding: 12px 16px 14px; font-size: 13.5px; color: var(--sub); }
+    figcaption strong { display: block; color: var(--text); font-size: 14.5px; margin-bottom: 2px; }
+
+    .meta-box {
+      display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px;
+    }
+    ol { margin: 8px 0 0; padding-left: 20px; color: var(--sub); font-size: 14.5px; }
+    ol li { margin: 6px 0; }
+    code {
+      display: block; margin-top: 6px; padding: 10px 12px;
+      background: #f3f6fb; border: 1px solid #e2e8f0; border-radius: 12px;
+      font-size: 12.5px; color: #334155; overflow-wrap: anywhere;
+    }
+    footer {
+      margin-top: 44px; padding-top: 20px;
+      border-top: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px;
+      font-size: 13.5px; color: var(--sub);
+    }
+    dialog {
+      padding: 12px; max-width: 96vw; border: 0; border-radius: 16px;
+      background: #0f172a; color: #fff; cursor: zoom-out;
+    }
+    dialog::backdrop { background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(4px); }
+    dialog img { display: block; max-width: 92vw; max-height: 82vh; border-radius: 10px; }
+    dialog p { margin: 8px 0 0; text-align: center; font-size: 13.5px; color: #cbd5e1; }
+
+    @media (max-width: 720px) {
+      .stats { grid-template-columns: repeat(2, 1fr); }
+      .grid, .gallery, .meta-box { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="./"><span class="dot" aria-hidden="true"></span>纯净连点器 · Pure Clicker</a>
+      <div class="nav-links">
+        <a href="#features">核心特性</a>
+        <a href="#screenshots">页面预览</a>
+        <a href="#start">快速上手</a>
+        <a href="https://github.com/jccckk/pure-clicker">GitHub</a>
+      </div>
+    </nav>
+
+    <header class="hero">
+      <div class="badge"><span class="live" aria-hidden="true"></span><span id="version-badge">最新版本 v1.0.38 · 开源免费</span></div>
+      <h1>纯净连点器 (Pure Clicker)</h1>
+      <p>极简、零广告、零联网权限、零第三方依赖的 Android 自动连点器与手势录制工具。基于纯 Kotlin 与原生 View / Canvas 构建，支持 Shizuku 底层提权与息屏自动暂停。</p>
+      <div class="cta-row">
+        <a class="btn btn-primary" id="download-btn" href="https://github.com/jccckk/pure-clicker/releases/latest">下载最新版 APK（v1.0.38）</a>
+        <a class="btn btn-secondary" href="https://github.com/jccckk/pure-clicker">查看 GitHub 源码</a>
+      </div>
+      <div class="stats">
+        <div class="stat"><strong>~231 KB</strong><span>Release 安装包</span></div>
+        <div class="stat"><strong>0 联网</strong><span>无 INTERNET 权限</span></div>
+        <div class="stat"><strong>8 种动作</strong><span>点击 / 滑动 / 多指</span></div>
+        <div class="stat"><strong id="download-count">MIT 开源</strong><span id="download-label">Android 7.0+ (API 24+)</span></div>
+      </div>
+    </header>
+
+    <section id="features">
+      <h2>核心特性</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>最小权限，零隐私采集</h3>
+          <p>无广告 SDK、无统计埋点、无 .so 原生库。无障碍服务仅申请手势派发（<code>canPerformGestures</code>），关闭窗口内容读取且不监听按键。</p>
+        </article>
+        <article class="card">
+          <h3>暂停保留剩余等待时间</h3>
+          <p>精确快照启动倒计时、步前延迟与步间/轮末间隔的剩余毫秒数，支持连续多次暂停精准续接，节奏不跳步。</p>
+        </article>
+        <article class="card">
+          <h3>息屏自动暂停保护</h3>
+          <p>默认开启息屏自动暂停连点，监听系统息屏广播并在派发前校验亮屏状态，防止锁屏黑屏空点耗电或误触。</p>
+        </article>
+        <article class="card">
+          <h3>Shizuku 提权增强（可选）</h3>
+          <p>授权后可自动保活无障碍服务，优先通过底层输入注入派发触控，并在手势录制时开启零遮罩无感穿透监听。</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="screenshots">
+      <h2>软件页面预览</h2>
+      <div class="gallery">
+        <figure>
+          <button class="shot-btn" type="button" data-caption="主页（连点控制台）：3D 液态玻璃启动球、实时无障碍状态与方案快捷入口">
+            <img src="./screenshots/home.png" alt="纯净连点器主页控制台截图" loading="lazy">
+          </button>
+          <figcaption><strong>主页 · 连点控制台</strong>冰蓝光晕背景与 3D 液态玻璃启动球，底部三标签胶囊导航。</figcaption>
+        </figure>
+        <figure>
+          <button class="shot-btn" type="button" data-caption="Liquid Glass 悬浮控制条：横竖屏自动切换、零重排 GPU 展开/折叠与纯矢量标点">
+            <img src="./screenshots/overlay_expanded.png" alt="纯净连点器悬浮控制条与标点截图" loading="lazy">
+          </button>
+          <figcaption><strong>悬浮控制条 & 矢量标点</strong>横竖屏自适应毛玻璃工具条，标点支持拖动与独立参数精调。</figcaption>
+        </figure>
+        <figure>
+          <button class="shot-btn" type="button" data-caption="灵动岛手势录制浮窗：待命穿透切页面，随时开始、暂停与撤销步骤">
+            <img src="./screenshots/recorder.png" alt="纯净连点器手势录制灵动岛浮窗截图" loading="lazy">
+          </button>
+          <figcaption><strong>灵动岛手势录制条</strong>默认待命穿透，切到目标页面后点击开始录制，支持暂停与撤销。</figcaption>
+        </figure>
+        <figure>
+          <button class="shot-btn" type="button" data-caption="方案管理页：横竖屏方向标识、原地高亮切换、编辑与可撤销删除">
+            <img src="./screenshots/plans.png" alt="纯净连点器方案管理页截图" loading="lazy">
+          </button>
+          <figcaption><strong>方案管理页</strong>单击切换当前方案并同步刷新浮窗键位，删除后支持底部一键撤销。</figcaption>
+        </figure>
+        <figure>
+          <button class="shot-btn" type="button" data-caption="方案精细编辑页：循环轮数快捷芯片、拖拽排序与一键试运行">
+            <img src="./screenshots/editor.png" alt="纯净连点器方案编辑页截图" loading="lazy">
+          </button>
+          <figcaption><strong>方案精细编辑页</strong>独立编辑每步坐标、间隔、按压与步前延迟，支持拖拽调整顺序。</figcaption>
+        </figure>
+        <figure>
+          <button class="shot-btn" type="button" data-caption="暗夜点击测试观测台：实时统计已完成手势、频率与落点间隔">
+            <img src="./screenshots/test.png" alt="纯净连点器点击测试观测台截图" loading="lazy">
+          </button>
+          <figcaption><strong>暗夜点击测试观测台</strong>无需切出 App 即可实地校验点击频率、按下时长与滑动落点。</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="start">
+      <h2>快速上手与校验</h2>
+      <div class="meta-box">
+        <div class="card">
+          <h3>使用步骤</h3>
+          <ol>
+            <li>下载安装 APK，打开首页或「设置」开启「无障碍服务」（有 Shizuku 可一键授权并自动保活）。</li>
+            <li>点「＋ 新建方案」在浮窗中布点，或点「录制手势」切到目标应用直接录制轨迹。</li>
+            <li>可在右上角「测试」画布先行验证频率与坐标，确认无误后切到目标页面启动连点。</li>
+          </ol>
+        </div>
+        <div class="card">
+          <h3>当前版本校验（v1.0.38）</h3>
+          <p><code>包名：com.pure.clicker · versionCode 39</code></p>
+          <p><code>大小：236,381 字节（~231 KB）</code></p>
+          <p><code>SHA-256：f48b2ea4ae48dc40228f799932aa34ac161fccc5cacdc0c9a41522f773c5fc16</code></p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>© 2026 纯净连点器 (Pure Clicker) · MIT License</span>
+      <span>
+        <a href="https://github.com/jccckk/pure-clicker">仓库主页</a> ·
+        <a href="https://github.com/jccckk/pure-clicker/releases">版本发布</a> ·
+        <a href="https://github.com/jccckk/pure-clicker/blob/main/CHANGELOG.md">更新日志</a>
+      </span>
+    </footer>
+  </div>
+
+  <dialog id="lightbox">
+    <img id="lightbox-img" alt="">
+    <p id="lightbox-caption"></p>
+  </dialog>
+
+  <script>
+    const dlg = document.getElementById('lightbox');
+    const dlgImg = document.getElementById('lightbox-img');
+    const dlgCap = document.getElementById('lightbox-caption');
+    document.querySelectorAll('.shot-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const img = btn.querySelector('img');
+        dlgImg.src = img.currentSrc || img.src;
+        dlgImg.alt = img.alt;
+        dlgCap.textContent = btn.dataset.caption || '';
+        dlg.showModal();
+      });
+    });
+    dlg.addEventListener('click', () => dlg.close());
+
+    fetch('https://api.github.com/repos/jccckk/pure-clicker/releases/latest')
+      .then(r => r.ok ? r.json() : null)
+      .then(rel => {
+        if (!rel || !rel.tag_name) return;
+        document.getElementById('version-badge').textContent = `最新版本 ${rel.tag_name} · 开源免费`;
+        const asset = (rel.assets || []).find(a => a.name && a.name.endsWith('.apk'));
+        if (asset) {
+          const btn = document.getElementById('download-btn');
+          btn.href = asset.browser_download_url;
+          btn.textContent = `下载最新版 APK（${rel.tag_name}）`;
+          if (typeof asset.download_count === 'number' && asset.download_count > 0) {
+            document.getElementById('download-count').textContent = `${asset.download_count} 次`;
+            document.getElementById('download-label').textContent = `${rel.tag_name} 下载量`;
+          }
+        }
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>
